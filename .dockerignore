@@ -1,0 +1,6 @@
+.git
+.gitignore
+var/
+vendor/
+phpunit.dist.xml
+README.md

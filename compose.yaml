@@ -1,0 +1,87 @@
+services:
+  php:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - .:/app
+    environment:
+      APP_ENV: dev
+      APP_DEBUG: "1"
+      DATABASE_URL: "postgresql://lego:lego@database:5432/lego?serverVersion=17&charset=utf8"
+    depends_on:
+      database:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+      - frontend_node_modules:/app/node_modules
+    environment:
+      # The Vite dev server proxies /api to the API service.
+      VITE_API_PROXY_TARGET: http://php:8000
+    depends_on:
+      - php
+
+  database:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: lego
+      POSTGRES_USER: lego
+      POSTGRES_PASSWORD: lego
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d lego -U lego"]
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    ports:
+      - "5433:5432"
+    volumes:
+      - database_data:/var/lib/postgresql/data
+      # Schema + seed data are applied once, when the volume is first created.
+      # zz-init-test-db.sh also creates the PHPUnit database (lego_test).
+      - ./sql/lego.sql:/docker-entrypoint-initdb.d/lego.sql:ro
+      - ./sql/providers_seed.sql:/docker-entrypoint-initdb.d/providers_seed.sql:ro
+      - ./sql/zz-init-test-db.sh:/docker-entrypoint-initdb.d/zz-init-test-db.sh:ro
+
+  rabbitmq:
+    image: rabbitmq:latest
+    restart: always
+    ports:
+      - 5672:5672
+      - 15672:15672
+    environment:
+      RABBITMQ_DEFAULT_USER: lego
+      RABBITMQ_DEFAULT_PASS: lego
+    configs:
+      - source: rabbitmq-plugins
+        target: /etc/rabbitmq/enabled_plugins
+    volumes:
+      - rabbitmq-lib:/var/lib/rabbitmq/
+      - rabbitmq-log:/var/log/rabbitmq
+    healthcheck:
+      test:
+        - CMD
+        - rabbitmq-diagnostics
+        - '-q'
+        - ping
+      retries: 3
+      timeout: 5s
+      interval: 30s
+
+configs:
+  rabbitmq-plugins:
+    content: "[rabbitmq_management]."
+
+volumes:
+  database_data:
+  frontend_node_modules:
+  rabbitmq-lib:
+    driver: local
+  rabbitmq-log:
+    driver: local

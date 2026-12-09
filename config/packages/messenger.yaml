@@ -1,0 +1,26 @@
+framework:
+    messenger:
+        transports:
+            # Messages are published to RabbitMQ (see compose.yaml).
+            async:
+                dsn: '%env(MESSENGER_TRANSPORT_DSN)%'
+                retry_strategy:
+                    max_retries: 3
+                    delay: 1000
+                    multiplier: 2
+
+        routing:
+            App\Message\CertificateRequestCreated: async
+
+        # JSON payloads in the broker (the default is PHP serialization).
+        serializer:
+            default_serializer: messenger.transport.symfony_serializer
+            symfony_serializer:
+                format: json
+
+when@test:
+    framework:
+        messenger:
+            # Tests never talk to RabbitMQ: assert on the in-memory transport.
+            transports:
+                async: 'in-memory://'

@@ -1,0 +1,116 @@
+CREATE TABLE "organizations" (
+  "id" integer PRIMARY KEY,
+  "name" varchar,
+  "created_at" timestamp
+);
+
+CREATE TABLE "users" (
+  "id" integer PRIMARY KEY,
+  "organization_id" integer NOT NULL,
+  "username" varchar,
+  "role" varchar,
+  "created_at" timestamp
+);
+
+CREATE TABLE "providers" (
+  "id" integer PRIMARY KEY,
+  "name" varchar
+);
+
+CREATE TABLE "provider_credentials" (
+  "id" integer PRIMARY KEY,
+  "provider_id" integer NOT NULL,
+  "name" varchar
+);
+
+CREATE TABLE "provider_options" (
+  "id" integer PRIMARY KEY,
+  "provider_id" integer NOT NULL,
+  "name" varchar
+);
+
+CREATE TABLE "domains" (
+  "id" integer PRIMARY KEY,
+  "organization_id" integer NOT NULL,
+  "name" varchar
+);
+
+CREATE TABLE "organization_providers" (
+  "id" integer PRIMARY KEY,
+  "organization_id" integer NOT NULL,
+  "provider_id" integer NOT NULL
+);
+
+CREATE TABLE "organization_provider_credentials" (
+  "id" integer PRIMARY KEY,
+  "organization_provider_id" integer NOT NULL,
+  "provider_credential_id" integer NOT NULL,
+  "value" varchar
+);
+
+CREATE TABLE "organization_provider_options" (
+  "id" integer PRIMARY KEY,
+  "organization_provider_id" integer NOT NULL,
+  "provider_option_id" integer NOT NULL,
+  "value" varchar
+);
+
+CREATE TABLE "certificats" (
+  "id" integer PRIMARY KEY,
+  "domain_id" integer NOT NULL,
+  "provider_id" integer NOT NULL
+);
+
+ALTER TABLE "users" ADD FOREIGN KEY ("organization_id") REFERENCES "organizations" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "provider_credentials" ADD FOREIGN KEY ("provider_id") REFERENCES "providers" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "provider_options" ADD FOREIGN KEY ("provider_id") REFERENCES "providers" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "domains" ADD FOREIGN KEY ("organization_id") REFERENCES "organizations" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "organization_providers" ADD FOREIGN KEY ("organization_id") REFERENCES "organizations" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "organization_providers" ADD FOREIGN KEY ("provider_id") REFERENCES "providers" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "organization_provider_credentials" ADD FOREIGN KEY ("organization_provider_id") REFERENCES "organization_providers" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "organization_provider_credentials" ADD FOREIGN KEY ("provider_credential_id") REFERENCES "provider_credentials" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "organization_provider_options" ADD FOREIGN KEY ("organization_provider_id") REFERENCES "organization_providers" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "organization_provider_options" ADD FOREIGN KEY ("provider_option_id") REFERENCES "provider_options" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "certificats" ADD FOREIGN KEY ("domain_id") REFERENCES "domains" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+-- Defer constraint checking for INSERT
+BEGIN;
+SET CONSTRAINTS ALL DEFERRED;
+
+INSERT INTO "organizations" ("id", "name")
+VALUES
+  (1, 'Lepesant'),
+  (2, 'Mist');
+INSERT INTO "users" ("id", "username", "role", "organization_id")
+VALUES
+  (1, 'Hugues', 'admin', 1);
+INSERT INTO "providers" ("id", "name")
+VALUES
+  (1, 'Infomaniak'),
+  (2, 'Gandiv5'),
+  (3, 'Amazon Route 53');
+INSERT INTO "provider_credentials" ("id", "provider_id", "name")
+VALUES
+  (1, 1, 'INFOMANIAK_ACCESS_TOKEN'),
+  (2, 2, 'GANDIV5_PERSONAL_ACCESS_TOKEN'),
+  (3, 3, 'AWS_REGION'),
+  (4, 3, 'AWS_ACCESS_KEY_ID'),
+  (5, 3, 'AWS_SECRET_ACCESS_KEY'),
+  (6, 3, 'AWS_HOSTED_ZONE_ID');
+INSERT INTO "domains" ("id", "organization_id", "name")
+VALUES
+  (1, 1, 'lepesant.com'),
+  (2, 2, 'mist.fr');
+
+SET CONSTRAINTS ALL IMMEDIATE;
+COMMIT;
