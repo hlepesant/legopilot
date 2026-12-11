@@ -4,20 +4,21 @@ declare(strict_types=1);
 
 namespace App\Tests\Api;
 
+use App\Entity\AcmeAccount;
 use App\Message\CertificateRequestCreated;
 
 final class CertificateRequestTest extends ApiTestCase
 {
     public function testCrudLifecycle(): void
     {
-        [$organizationIri, $organizationProviderIri] = $this->createContext();
+        [$organizationIri, $organizationProviderIri, $accountIri, $accountId] = $this->createContext();
 
         $response = $this->request('POST', '/api/certificate_requests', [
             'organization' => $organizationIri,
             'organizationProvider' => $organizationProviderIri,
+            'account' => $accountIri,
             'domain' => 'example.com',
             'sans' => ['www.example.com', '*.example.com'],
-            'acmeEmail' => 'admin@example.com',
             'keyType' => 'ec256',
         ]);
         self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
@@ -33,7 +34,6 @@ final class CertificateRequestTest extends ApiTestCase
         self::assertSame($request['id'], $message->requestId);
         self::assertSame('example.com', $message->domain);
         self::assertSame(['www.example.com', '*.example.com'], $message->sans);
-        self::assertSame('admin@example.com', $message->acmeEmail);
         self::assertSame('ec256', $message->keyType);
 
         try {
@@ -42,6 +42,7 @@ final class CertificateRequestTest extends ApiTestCase
             self::assertSame('pending', $request['status']);
             self::assertSame($organizationIri, $request['organization']);
             self::assertSame($organizationProviderIri, $request['organizationProvider']);
+            self::assertSame($accountIri, $request['account']);
 
             $response = $this->request('GET', $requestIri);
             self::assertSame(200, $response->getStatusCode());
@@ -62,6 +63,7 @@ final class CertificateRequestTest extends ApiTestCase
             self::assertContains($request['id'], array_column($this->json($response), 'id'));
         } finally {
             $this->request('DELETE', $requestIri);
+            $this->removeAccount($accountId);
             $this->request('DELETE', $organizationProviderIri);
             $this->request('DELETE', $organizationIri);
         }
@@ -71,18 +73,19 @@ final class CertificateRequestTest extends ApiTestCase
 
     public function testInvalidStatusIsRejected(): void
     {
-        [$organizationIri, $organizationProviderIri] = $this->createContext();
+        [$organizationIri, $organizationProviderIri, $accountIri, $accountId] = $this->createContext();
 
         try {
             $response = $this->request('POST', '/api/certificate_requests', [
                 'organization' => $organizationIri,
                 'organizationProvider' => $organizationProviderIri,
+                'account' => $accountIri,
                 'domain' => 'status.example.com',
-                'acmeEmail' => 'admin@example.com',
-                'status' => 'expired',
+                    'status' => 'expired',
             ]);
             self::assertSame(422, $response->getStatusCode());
         } finally {
+            $this->removeAccount($accountId);
             $this->request('DELETE', $organizationProviderIri);
             $this->request('DELETE', $organizationIri);
         }
@@ -90,17 +93,18 @@ final class CertificateRequestTest extends ApiTestCase
 
     public function testUppercaseDomainIsRejected(): void
     {
-        [$organizationIri, $organizationProviderIri] = $this->createContext();
+        [$organizationIri, $organizationProviderIri, $accountIri, $accountId] = $this->createContext();
 
         try {
             $response = $this->request('POST', '/api/certificate_requests', [
                 'organization' => $organizationIri,
                 'organizationProvider' => $organizationProviderIri,
+                'account' => $accountIri,
                 'domain' => 'Example.COM',
-                'acmeEmail' => 'admin@example.com',
-            ]);
+                ]);
             self::assertSame(422, $response->getStatusCode());
         } finally {
+            $this->removeAccount($accountId);
             $this->request('DELETE', $organizationProviderIri);
             $this->request('DELETE', $organizationIri);
         }
@@ -108,34 +112,153 @@ final class CertificateRequestTest extends ApiTestCase
 
     public function testOrganizationProviderMustBelongToTheOrganization(): void
     {
-        [$organizationIri, $organizationProviderIri] = $this->createContext();
+        [$organizationIri, $organizationProviderIri, , $accountId] = $this->createContext();
         $otherOrganization = $this->createOrganization('Other Request Org '.bin2hex(random_bytes(4)));
         $otherOrganizationIri = '/api/organizations/'.$otherOrganization['id'];
+        $otherAccount = $this->createAccount($otherOrganizationIri);
 
         try {
             $response = $this->request('POST', '/api/certificate_requests', [
                 'organization' => $otherOrganizationIri,
                 'organizationProvider' => $organizationProviderIri,
+                'account' => '/api/acme_accounts/'.$otherAccount['id'],
                 'domain' => 'mismatch.example.com',
-                'acmeEmail' => 'admin@example.com',
-            ]);
+                ]);
             self::assertSame(422, $response->getStatusCode());
         } finally {
+            $this->removeAccount($otherAccount['id']);
+            $this->removeAccount($accountId);
             $this->request('DELETE', $organizationProviderIri);
             $this->request('DELETE', $organizationIri);
             $this->request('DELETE', $otherOrganizationIri);
         }
     }
 
+    public function testCreateRequestWithAccount(): void
+    {
+        [$organizationIri, $organizationProviderIri, $accountIri, $accountId] = $this->createContext();
+        $requestId = null;
+
+        try {
+            $response = $this->request('POST', '/api/certificate_requests', [
+                'organization' => $organizationIri,
+                'organizationProvider' => $organizationProviderIri,
+                'account' => $accountIri,
+                'domain' => 'with-account.example.com',
+                'sans' => [],
+                    'keyType' => 'ec256',
+            ]);
+            self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
+            $requestId = $this->json($response)['id'];
+            self::assertSame($accountIri, $this->json($response)['account']);
+
+            $response = $this->request('GET', '/api/certificate_requests/'.$requestId);
+            self::assertSame($accountIri, $this->json($response)['account']);
+        } finally {
+            if (null !== $requestId) {
+                $this->request('DELETE', '/api/certificate_requests/'.$requestId);
+            }
+            $this->removeAccount($accountId);
+            $this->request('DELETE', $organizationProviderIri);
+            $this->request('DELETE', $organizationIri);
+        }
+    }
+
+    public function testAccountIsRequired(): void
+    {
+        [$organizationIri, $organizationProviderIri, , $accountId] = $this->createContext();
+
+        try {
+            $response = $this->request('POST', '/api/certificate_requests', [
+                'organization' => $organizationIri,
+                'organizationProvider' => $organizationProviderIri,
+                'domain' => 'no-account.example.com',
+                'sans' => [],
+                    'keyType' => 'ec256',
+            ]);
+            self::assertSame(422, $response->getStatusCode(), (string) $response->getContent());
+            self::assertContains('account', array_column($this->json($response)['violations'], 'propertyPath'));
+        } finally {
+            $this->removeAccount($accountId);
+            $this->request('DELETE', $organizationProviderIri);
+            $this->request('DELETE', $organizationIri);
+        }
+    }
+
+    public function testAccountMustBelongToTheOrganization(): void
+    {
+        [$organizationIri, $organizationProviderIri, , $contextAccountId] = $this->createContext();
+        $otherOrganization = $this->createOrganization('Other Account Org '.bin2hex(random_bytes(4)));
+        $otherOrganizationIri = '/api/organizations/'.$otherOrganization['id'];
+        $account = $this->createAccount($otherOrganizationIri);
+
+        try {
+            $response = $this->request('POST', '/api/certificate_requests', [
+                'organization' => $organizationIri,
+                'organizationProvider' => $organizationProviderIri,
+                'account' => '/api/acme_accounts/'.$account['id'],
+                'domain' => 'wrong-account.example.com',
+                'sans' => [],
+                    'keyType' => 'ec256',
+            ]);
+            self::assertSame(422, $response->getStatusCode(), (string) $response->getContent());
+            $paths = array_column($this->json($response)['violations'], 'propertyPath');
+            self::assertContains('account', $paths);
+        } finally {
+            $this->removeAccount($account['id']);
+            $this->removeAccount($contextAccountId);
+            $this->request('DELETE', $otherOrganizationIri);
+            $this->request('DELETE', $organizationProviderIri);
+            $this->request('DELETE', $organizationIri);
+        }
+    }
+
     /**
-     * @return array{0: string, 1: string} organization IRI, organization provider IRI
+     * @return array{id: int} the created ACME account payload
+     */
+    private function createAccount(string $organizationIri): array
+    {
+        $keyType = $this->json($this->request('GET', '/api/acme_key_types'))[0];
+        $server = $this->json($this->request('GET', '/api/acme_servers'))[0];
+
+        $response = $this->request('POST', '/api/acme_accounts', [
+            'email' => 'request-'.bin2hex(random_bytes(4)).'@example.com',
+            'organization' => $organizationIri,
+            'keyType' => '/api/acme_key_types/'.$keyType['id'],
+            'server' => '/api/acme_servers/'.$server['id'],
+            'acceptTos' => true,
+        ]);
+        self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
+
+        return $this->json($response);
+    }
+
+    private function removeAccount(int $accountId): void
+    {
+        $entityManager = $this->client->getContainer()->get('doctrine')->getManager();
+        $entityManager->clear();
+        $stored = $entityManager->getRepository(AcmeAccount::class)->find($accountId);
+        if (null !== $stored) {
+            $entityManager->remove($stored);
+            $entityManager->flush();
+        }
+    }
+
+    /**
+     * @return array{0: string, 1: string, 2: string, 3: int} organization IRI, organization provider IRI, account IRI, account id
      */
     private function createContext(): array
     {
         $organization = $this->createOrganization('Request Org '.bin2hex(random_bytes(4)));
         $organizationIri = '/api/organizations/'.$organization['id'];
         $organizationProvider = $this->createOrganizationProvider($organizationIri, $this->providerIri());
+        $account = $this->createAccount($organizationIri);
 
-        return [$organizationIri, '/api/organization_providers/'.$organizationProvider['id']];
+        return [
+            $organizationIri,
+            '/api/organization_providers/'.$organizationProvider['id'],
+            '/api/acme_accounts/'.$account['id'],
+            $account['id'],
+        ];
     }
 }

@@ -2,7 +2,6 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { api, ApiError } from '../api'
-import { isAdmin } from '../auth'
 import { formatDate } from '../format'
 
 const route = useRoute()
@@ -16,17 +15,21 @@ const certificates = ref([])
 const organizations = ref([])
 const providers = ref([])
 const organizationProviders = ref([])
+const accounts = ref([])
 const loading = ref(false)
 const error = ref('')
 
 const requestSearch = ref('')
 const certificateStatusFilter = ref('')
 
-// Organization context from the ?organization= query parameter,
-// set by the "Certificates" action on the organizations page.
-const organizationFilter = computed(() =>
-  typeof route.query.organization === 'string' ? route.query.organization : '',
-)
+// Organization context: from the /organizations/:id/certificate_request
+// route parameter when present, otherwise from ?organization=.
+const organizationFilter = computed(() => {
+  if (typeof route.params.id === 'string' && route.params.id) {
+    return `/api/organizations/${route.params.id}`
+  }
+  return typeof route.query.organization === 'string' ? route.query.organization : ''
+})
 
 // --- forms --------------------------------------------------------------
 
@@ -35,9 +38,9 @@ function emptyRequestForm() {
     id: null,
     organization: '',
     organizationProvider: '',
+    account: '',
     domain: '',
     sans: '',
-    acmeEmail: '',
     keyType: 'ec256',
     status: 'pending',
   }
@@ -63,6 +66,10 @@ const organizationProviderOptions = computed(() =>
   organizationProviders.value.filter((configuration) => configuration.organization === requestForm.organization),
 )
 
+const accountOptions = computed(() =>
+  accounts.value.filter((account) => account.organization === requestForm.organization),
+)
+
 const availableRequests = computed(() => {
   const linked = new Set(
     certificates.value.map((certificate) => certificate.certificateRequest?.id).filter(Boolean),
@@ -80,8 +87,7 @@ const filteredRequests = computed(() => {
     if (!query) return true
     return (
       request.domain.toLowerCase().includes(query) ||
-      (request.sans ?? []).some((san) => san.toLowerCase().includes(query)) ||
-      (request.acmeEmail ?? '').toLowerCase().includes(query)
+      (request.sans ?? []).some((san) => san.toLowerCase().includes(query))
     )
   })
 })
@@ -140,19 +146,21 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [requestList, certificateList, organizationList, providerList, organizationProviderList] =
+    const [requestList, certificateList, organizationList, providerList, organizationProviderList, accountList] =
       await Promise.all([
         api.certificateRequests.list(),
         api.certificates.list(),
         api.organizations.list(),
         api.providers.list(),
         api.organizationProviders.list(),
+        api.acmeAccounts.list(),
       ])
     requests.value = requestList
     certificates.value = certificateList
     organizations.value = organizationList
     providers.value = providerList
     organizationProviders.value = organizationProviderList
+    accounts.value = accountList
   } catch (e) {
     error.value = e.message
   } finally {
@@ -175,9 +183,9 @@ function editRequest(request) {
     id: request.id,
     organization: request.organization,
     organizationProvider: request.organizationProvider,
+    account: request.account ?? '',
     domain: request.domain,
     sans: (request.sans ?? []).join(', '),
-    acmeEmail: request.acmeEmail,
     keyType: request.keyType,
     status: request.status,
   })
@@ -191,6 +199,7 @@ async function configureProvider() {
     const created = await api.organizationProviders.create({
       organization: requestForm.organization,
       provider: newProvider.value,
+      name: providers.value.find((p) => newProvider.value.endsWith(`/providers/${p.id}`))?.name ?? 'Configuration',
     })
     organizationProviders.value = await api.organizationProviders.list()
     requestForm.organizationProvider = `/api/organization_providers/${created.id}`
@@ -208,9 +217,9 @@ async function submitRequest() {
     const payload = {
       organization: requestForm.organization,
       organizationProvider: requestForm.organizationProvider,
+      account: requestForm.account || null,
       domain: requestForm.domain,
       sans: requestForm.sans.split(',').map((san) => san.trim()).filter(Boolean),
-      acmeEmail: requestForm.acmeEmail,
       keyType: requestForm.keyType,
       status: requestForm.status,
     }
@@ -319,20 +328,27 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="page-head">
+  <section class="page-head head-wide">
     <div>
       <h2>Certificates</h2>
       <p class="muted">{{ certificates.length }} certificate(s) for {{ requests.length }} request(s)</p>
     </div>
     <div class="filters">
-      <RouterLink v-if="isAdmin" class="btn btn-primary" to="/organizations/new">New organization</RouterLink>
+      <RouterLink
+        v-if="route.params.id"
+        class="btn btn-primary"
+        :to="{ name: 'organization-certificate-request-new', params: { id: route.params.id } }"
+      >New certificate request</RouterLink>
+      <RouterLink class="btn" :to="{ name: 'organizations' }">Back to organizations</RouterLink>
     </div>
   </section>
 
   <p v-if="error" class="alert alert-error">{{ error }}</p>
 
   <!-- Requests -->
-  <form class="card form" @submit.prevent="submitRequest">
+  <!-- On an organization page, creation goes through the dedicated new page;
+       the inline form only remains there for editing an existing request. -->
+  <form v-if="!route.params.id || editingRequest" class="card form" @submit.prevent="submitRequest">
     <h3>{{ editingRequest ? `Edit request #${requestForm.id}` : 'New certificate request' }}</h3>
     <div class="grid">
       <div v-if="editingRequest" class="field">
@@ -341,7 +357,7 @@ onMounted(async () => {
           id="request-organization"
           v-model="requestForm.organization"
           required
-          @change="requestForm.organizationProvider = ''"
+          @change="requestForm.organizationProvider = ''; requestForm.account = ''"
         >
           <option value="" disabled>Select an organization…</option>
           <option
@@ -396,6 +412,18 @@ onMounted(async () => {
       </div>
 
       <div class="field">
+        <label for="request-account">ACME account</label>
+        <select id="request-account" v-model="requestForm.account" required>
+          <option value="" disabled>Select an ACME account…</option>
+          <option v-for="account in accountOptions" :key="account.id" :value="`/api/acme_accounts/${account.id}`">
+            {{ account.email }}
+          </option>
+        </select>
+        <p v-if="!accountOptions.length" class="muted">No ACME account for this organization.</p>
+        <p v-if="requestViolations.account" class="field-error">{{ requestViolations.account }}</p>
+      </div>
+
+      <div class="field">
         <label for="request-domain">Domain</label>
         <input id="request-domain" v-model="requestForm.domain" type="text" required placeholder="example.com" />
         <p v-if="requestViolations.domain" class="field-error">{{ requestViolations.domain }}</p>
@@ -404,11 +432,6 @@ onMounted(async () => {
         <label for="request-sans">SANs (comma separated)</label>
         <input id="request-sans" v-model="requestForm.sans" type="text" placeholder="www.example.com, *.example.com" />
         <p v-if="requestViolations.sans" class="field-error">{{ requestViolations.sans }}</p>
-      </div>
-      <div class="field">
-        <label for="request-email">ACME email</label>
-        <input id="request-email" v-model="requestForm.acmeEmail" type="email" required />
-        <p v-if="requestViolations.acmeEmail" class="field-error">{{ requestViolations.acmeEmail }}</p>
       </div>
       <div class="field">
         <label for="request-key-type">Key type</label>
@@ -426,14 +449,14 @@ onMounted(async () => {
       </div>
     </div>
     <div class="actions">
-      <button type="submit" class="btn btn-primary" :disabled="requestSaving || !requestForm.organization">
+      <button type="submit" class="btn btn-primary" :disabled="requestSaving || !requestForm.organization || !requestForm.account">
         {{ requestSaving ? 'Saving…' : editingRequest ? 'Save request' : 'Create request' }}
       </button>
       <button v-if="editingRequest" type="button" class="btn" @click="resetRequestForm">Cancel</button>
     </div>
   </form>
 
-  <div class="card">
+  <div class="card card-wide">
     <div class="card-head">
       <h3>Certificate requests</h3>
       <input v-model="requestSearch" class="search" type="search" placeholder="Filter by domain, SAN or email…" />
@@ -521,7 +544,8 @@ onMounted(async () => {
     </div>
   </form>
 
-  <div class="card">
+  <!-- Hidden on organization pages; still shown on the plain /certificates page. -->
+  <div v-if="!route.params.id" class="card card-wide">
     <div class="card-head">
       <h3>Issued certificates</h3>
       <select v-model="certificateStatusFilter" class="search">

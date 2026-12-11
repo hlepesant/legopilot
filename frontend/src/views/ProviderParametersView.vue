@@ -12,7 +12,12 @@ const error = ref('')
 
 const backLocation = {
   name: 'administration-providers',
-  query: route.query.page ? { page: route.query.page } : {},
+  query: {
+    ...(typeof route.query.search === 'string' && route.query.search
+      ? { search: route.query.search }
+      : {}),
+    ...(route.query.page ? { page: route.query.page } : {}),
+  },
 }
 
 onMounted(async () => {
@@ -35,24 +40,20 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="page-head">
+  <section class="page-head head-wide">
     <div>
-      <h2>Provider parameters</h2>
-      <p class="muted">
-        <template v-if="provider">{{ provider.name }} ({{ provider.code }})</template>
-        <template v-else>Provider #{{ route.params.id }}</template>
-      </p>
+      <h2>Parameters for provider {{ provider?.name ?? `#${route.params.id}` }}</h2>
+      <p class="muted mono">code: {{ provider?.code }}</p>
     </div>
     <RouterLink class="btn" :to="backLocation">Back to providers</RouterLink>
   </section>
 
   <p v-if="error" class="alert alert-error">{{ error }}</p>
 
-  <div class="card">
+  <div class="card card-wide">
     <table v-if="parameters.length" class="table">
       <thead>
         <tr>
-          <th>ID</th>
           <th>Parameter</th>
           <th>Required</th>
           <th>Secret</th>
@@ -60,7 +61,6 @@ onMounted(async () => {
       </thead>
       <tbody>
         <tr v-for="parameter in parameters" :key="parameter.id">
-          <td class="mono">{{ parameter.id }}</td>
           <td class="mono">{{ parameter.name }}</td>
           <td>
             <span class="badge" :class="parameter.required ? 'badge-admin' : ''">

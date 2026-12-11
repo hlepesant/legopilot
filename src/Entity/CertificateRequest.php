@@ -46,6 +46,7 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
 #[ApiFilter(SearchFilter::class, properties: [
     'organization' => 'exact',
     'organizationProvider' => 'exact',
+    'account' => 'exact',
     'status' => 'exact',
     'domain' => 'partial',
 ])]
@@ -73,6 +74,12 @@ class CertificateRequest
     #[Groups(['request:read', 'request:write', 'certificate:read'])]
     private ?OrganizationProvider $organizationProvider = null;
 
+    #[ORM\ManyToOne]
+    #[ORM\JoinColumn(name: 'account_id', referencedColumnName: 'id', nullable: false, onDelete: 'RESTRICT')]
+    #[Assert\NotNull]
+    #[Groups(['request:read', 'request:write', 'certificate:read'])]
+    private ?AcmeAccount $account = null;
+
     #[ORM\Column(type: Types::TEXT)]
     #[Assert\NotBlank]
     #[Assert\Length(max: 255)]
@@ -85,12 +92,6 @@ class CertificateRequest
     #[Assert\All([new Assert\NotBlank()])]
     #[Groups(['request:read', 'request:write', 'certificate:read'])]
     private array $sans = [];
-
-    #[ORM\Column(type: Types::TEXT)]
-    #[Assert\NotBlank]
-    #[Assert\Email]
-    #[Groups(['request:read', 'request:write', 'certificate:read'])]
-    private string $acmeEmail = '';
 
     #[ORM\Column(type: Types::TEXT, options: ['default' => 'ec256'])]
     #[Assert\Choice(choices: self::KEY_TYPES)]
@@ -131,6 +132,13 @@ class CertificateRequest
                 ->atPath('organizationProvider')
                 ->addViolation();
         }
+
+        if (null !== $this->organization && null !== $this->account
+            && $this->account->getOrganization()?->getId() !== $this->organization->getId()) {
+            $context->buildViolation('The ACME account must belong to the selected organization.')
+                ->atPath('account')
+                ->addViolation();
+        }
     }
 
     public function getId(): ?int
@@ -162,6 +170,18 @@ class CertificateRequest
         return $this;
     }
 
+    public function getAccount(): ?AcmeAccount
+    {
+        return $this->account;
+    }
+
+    public function setAccount(?AcmeAccount $account): static
+    {
+        $this->account = $account;
+
+        return $this;
+    }
+
     public function getDomain(): string
     {
         return $this->domain;
@@ -188,18 +208,6 @@ class CertificateRequest
     public function setSans(array $sans): static
     {
         $this->sans = array_values($sans);
-
-        return $this;
-    }
-
-    public function getAcmeEmail(): string
-    {
-        return $this->acmeEmail;
-    }
-
-    public function setAcmeEmail(string $acmeEmail): static
-    {
-        $this->acmeEmail = $acmeEmail;
 
         return $this;
     }

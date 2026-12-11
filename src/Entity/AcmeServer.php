@@ -7,15 +7,18 @@ namespace App\Entity;
 use ApiPlatform\Doctrine\Orm\Filter\SearchFilter;
 use ApiPlatform\Metadata\ApiFilter;
 use ApiPlatform\Metadata\ApiResource;
+use ApiPlatform\Metadata\Delete;
 use ApiPlatform\Metadata\Get;
 use ApiPlatform\Metadata\GetCollection;
+use ApiPlatform\Metadata\Post;
 use App\Repository\AcmeServerRepository;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 use Symfony\Component\Serializer\Attribute\Groups;
+use Symfony\Component\Validator\Constraints as Assert;
 
 /**
- * Maps the `acme_servers` table: the ACME servers (CA shortcodes) catalog. Read-only.
+ * Maps the `acme_servers` table: the ACME servers (CA shortcodes) catalog.
  */
 #[ORM\Entity(repositoryClass: AcmeServerRepository::class)]
 #[ORM\Table(name: 'acme_servers')]
@@ -23,13 +26,18 @@ use Symfony\Component\Serializer\Attribute\Groups;
     operations: [
         new GetCollection(),
         new Get(),
+        new Post(),
+        new Delete(),
     ],
     normalizationContext: ['groups' => ['acme_server:read']],
+    denormalizationContext: ['groups' => ['acme_server:write']],
     order: ['id' => 'ASC'],
 )]
-#[ApiFilter(SearchFilter::class, properties: ['shortcode' => 'partial'])]
+#[ApiFilter(SearchFilter::class, properties: ['shortcode' => 'partial', 'status' => 'exact'])]
 class AcmeServer
 {
+    public const STATUS_DISABLE = 'disable';
+
     #[ORM\Id]
     #[ORM\GeneratedValue(strategy: 'IDENTITY')]
     #[ORM\Column]
@@ -37,8 +45,15 @@ class AcmeServer
     private ?int $id = null;
 
     #[ORM\Column(type: Types::STRING, unique: true)]
-    #[Groups(['acme_server:read'])]
+    #[Assert\NotBlank]
+    #[Groups(['acme_server:read', 'acme_server:write'])]
     private string $shortcode = '';
+
+    #[ORM\Column(type: Types::STRING, length: 10, options: ['default' => self::STATUS_DISABLE])]
+    #[Assert\NotBlank]
+    #[Assert\Length(max: 10)]
+    #[Groups(['acme_server:read', 'acme_server:write'])]
+    private string $status = self::STATUS_DISABLE;
 
     public function getId(): ?int
     {
@@ -48,5 +63,24 @@ class AcmeServer
     public function getShortcode(): string
     {
         return $this->shortcode;
+    }
+
+    public function setShortcode(string $shortcode): static
+    {
+        $this->shortcode = $shortcode;
+
+        return $this;
+    }
+
+    public function getStatus(): string
+    {
+        return $this->status;
+    }
+
+    public function setStatus(string $status): static
+    {
+        $this->status = $status;
+
+        return $this;
     }
 }

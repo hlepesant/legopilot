@@ -48,8 +48,7 @@ CREATE TABLE IF NOT EXISTS acme_provider_parameters (
   name         text    NOT NULL,  -- nom de la variable d'environnement lego
   is_secret    boolean NOT NULL DEFAULT false,
   required     boolean NOT NULL DEFAULT true,
-  UNIQUE (provider_id, name),
-  UNIQUE (id, provider_id, is_secret)  -- cible de la FK composite de organization_provider_parameters
+  UNIQUE (provider_id, name)
 );
 
 -- ---------------------------------------------------------------------------
@@ -60,40 +59,32 @@ CREATE TABLE IF NOT EXISTS organization_acme_providers (
   id               integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   organization_id  integer     NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
   provider_id      integer     NOT NULL REFERENCES acme_providers (id) ON DELETE RESTRICT,
+  name             varchar(255),
   created_at       timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (organization_id, provider_id),
-  UNIQUE (id, organization_id),  -- cible de la FK composite de certificates
-  UNIQUE (id, provider_id)       -- cible de la FK composite de organization_provider_parameters
+  UNIQUE (id, organization_id)  -- cible de la FK composite de certificates
 );
 CREATE INDEX IF NOT EXISTS organization_acme_providers_provider_id_idx ON organization_acme_providers (provider_id);
 
 -- Valeurs des paramètres par organisation.
--- FK composites : le paramètre appartient au provider de la configuration, et
--- is_secret est recopié du catalogue (toute modification de is_secret dans le
--- catalogue est bloquée tant que des valeurs existent).
+-- is_secret est recopié du catalogue par l'application à l'insertion.
 -- CHECK : un secret est stocké uniquement chiffré (encrypted_value, chiffré par
 -- l'application avant insertion), une valeur non secrète uniquement en clair.
 CREATE TABLE IF NOT EXISTS organization_acme_provider_parameters (
   id                        integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  organization_provider_id  integer     NOT NULL,
-  provider_parameter_id     integer     NOT NULL,
-  provider_id               integer     NOT NULL,
+  organization_provider_id  integer     NOT NULL REFERENCES organization_acme_providers (id) ON DELETE CASCADE,
+  provider_parameter_id     integer     NOT NULL REFERENCES acme_provider_parameters (id) ON DELETE RESTRICT,
   is_secret                 boolean     NOT NULL,
   value                     text,
   encrypted_value           bytea,
   updated_at                timestamptz NOT NULL DEFAULT now(),
   UNIQUE (organization_provider_id, provider_parameter_id),
-  FOREIGN KEY (organization_provider_id, provider_id)
-    REFERENCES organization_acme_providers (id, provider_id) ON DELETE CASCADE,
-  FOREIGN KEY (provider_parameter_id, provider_id, is_secret)
-    REFERENCES acme_provider_parameters (id, provider_id, is_secret) ON DELETE RESTRICT,
   CONSTRAINT organization_acme_provider_parameters_value_check CHECK (
     (is_secret     AND encrypted_value IS NOT NULL AND value IS NULL) OR
     (NOT is_secret AND value IS NOT NULL AND encrypted_value IS NULL)
   )
 );
 CREATE INDEX IF NOT EXISTS organization_acme_provider_parameters_parameter_idx
-  ON organization_acme_provider_parameters (provider_parameter_id, provider_id, is_secret);
+  ON organization_acme_provider_parameters (provider_parameter_id, is_secret);
 
 -- Types de clé EC / RSA / post-quantique supportés par les ACME.
 CREATE TABLE IF NOT EXISTS acme_key_types (
@@ -108,7 +99,8 @@ ON CONFLICT (type) DO NOTHING;
 -- Serveurs ACME (autorités de certification / fournisseurs de CA).
 CREATE TABLE IF NOT EXISTS acme_servers (
   id        integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  shortcode varchar NOT NULL UNIQUE
+  shortcode varchar NOT NULL UNIQUE,
+  status    varchar(10) NOT NULL DEFAULT 'disable'
 );
 
 INSERT INTO acme_servers (shortcode) VALUES
@@ -125,6 +117,7 @@ CREATE TABLE IF NOT EXISTS acme_accounts (
   server_id       integer NOT NULL REFERENCES acme_servers (id) ON DELETE RESTRICT,
   email          text        NOT NULL,  -- adresse de l'ACME (ex. Let's Encrypt)
   accepttos      boolean     NOT NULL DEFAULT false,  -- conditions générales acceptées
+  status         varchar(20) NOT NULL DEFAULT 'pending',
   created_at     timestamptz NOT NULL DEFAULT now()
 );
 
@@ -140,9 +133,9 @@ CREATE TABLE IF NOT EXISTS acme_certificate_requests (
   id                        integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   organization_id           integer     NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
   organization_provider_id  integer     NOT NULL,
+  account_id                integer     NOT NULL REFERENCES acme_accounts (id) ON DELETE RESTRICT,
   domain                    text        NOT NULL CHECK (domain = lower(domain)),  -- nom principal (premier -d)
   sans                      text[]      NOT NULL DEFAULT '{}',  -- noms supplémentaires (-d)
-  acme_email                text        NOT NULL,
   key_type                  text        NOT NULL DEFAULT 'ec256'
                             CHECK (key_type IN ('rsa2048', 'rsa3072', 'rsa4096', 'rsa8192', 'ec256', 'ec384')),
   status                    text        NOT NULL DEFAULT 'pending'
@@ -155,6 +148,7 @@ CREATE TABLE IF NOT EXISTS acme_certificate_requests (
 CREATE INDEX IF NOT EXISTS acme_certificate_requests_organization_id_idx ON acme_certificate_requests (organization_id);
 CREATE INDEX IF NOT EXISTS acme_certificate_requests_domain_idx ON acme_certificate_requests (domain);
 CREATE INDEX IF NOT EXISTS acme_certificate_requests_org_provider_idx ON acme_certificate_requests (organization_provider_id, organization_id);
+CREATE INDEX IF NOT EXISTS acme_certificate_requests_account_id_idx ON acme_certificate_requests (account_id);
 
 -- Un certificat par demande.
 CREATE TABLE IF NOT EXISTS acme_certificates (

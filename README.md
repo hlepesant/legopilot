@@ -80,7 +80,7 @@ JSON:
 
 ```json
 {"requestId":2,"domain":"mq.example.com","sans":["www.mq.example.com"],
- "acmeEmail":"admin@example.com","keyType":"ec256",
+ "keyType":"ec256",
  "organizationId":1,"organizationProviderId":3,
  "createdAt":"2026-12-07T16:17:00+00:00"}
 ```
@@ -292,7 +292,7 @@ one per request):
 ```
 acme_certificate_requests (id, organization_id → organizations ON DELETE CASCADE,
                       organization_provider_id → organization_acme_providers,
-                      domain, sans text[], acme_email, key_type,
+                      domain, sans text[], key_type,
                       status CHECK IN ('pending','processing','valid','error'),
                       created_at, updated_at)
 acme_certificates (id, certificate_request_id UNIQUE → acme_certificate_requests ON DELETE CASCADE,

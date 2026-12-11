@@ -170,6 +170,23 @@ select:focus {
   font-size: 1rem;
 }
 
+/* Wider than the standard container (e.g. multi-column tables). */
+.card-wide,
+.head-wide {
+  position: relative;
+  left: 50%;
+  width: min(1440px, 96vw);
+  transform: translateX(-50%);
+}
+
+.card-wide {
+  overflow-x: auto;
+}
+
+.card-wide .table {
+  min-width: 920px;
+}
+
 .admin-menu {
   list-style: none;
   margin: 0;
@@ -356,6 +373,24 @@ select:focus {
   text-align: right;
 }
 
+/* Inside tables, .right must win over the default left alignment of cells. */
+.table .right {
+  text-align: right;
+}
+
+/* Clickable column header (toggles sort direction). */
+.sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
 .mono {
   font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
   color: var(--muted);
@@ -425,6 +460,30 @@ select:focus {
   display: flex;
   gap: 0.4rem;
   flex-wrap: wrap;
+}
+
+.parameter-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.parameter-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.parameter-row .field {
+  flex: 1 1 260px;
+}
+
+.parameter-check {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding-bottom: 0.55rem;
 }
 
 .empty {

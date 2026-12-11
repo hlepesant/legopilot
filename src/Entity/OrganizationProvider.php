@@ -15,8 +15,9 @@ use ApiPlatform\Metadata\Patch;
 use ApiPlatform\Metadata\Post;
 use App\Doctrine\TimestampTzImmutableType;
 use App\Repository\OrganizationProviderRepository;
+use App\State\OrganizationProviderDeleteProcessor;
+use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
-use Symfony\Bridge\Doctrine\Validator\Constraints\UniqueEntity;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Validator\Constraints as Assert;
 
@@ -25,14 +26,13 @@ use Symfony\Component\Validator\Constraints as Assert;
  */
 #[ORM\Entity(repositoryClass: OrganizationProviderRepository::class)]
 #[ORM\Table(name: 'organization_acme_providers')]
-#[UniqueEntity(fields: ['organization', 'provider'], message: 'This provider is already configured for this organization.')]
 #[ApiResource(
     operations: [
         new GetCollection(),
         new Get(),
         new Post(),
         new Patch(),
-        new Delete(),
+        new Delete(processor: OrganizationProviderDeleteProcessor::class),
     ],
     normalizationContext: ['groups' => ['org_provider:read']],
     denormalizationContext: ['groups' => ['org_provider:write']],
@@ -59,6 +59,12 @@ class OrganizationProvider
     #[Assert\NotNull]
     #[Groups(['org_provider:read', 'org_provider:write'])]
     private ?Provider $provider = null;
+
+    #[ORM\Column(type: Types::STRING, length: 255, nullable: true)]
+    #[Assert\NotBlank]
+    #[Assert\Length(max: 255)]
+    #[Groups(['org_provider:read', 'org_provider:write'])]
+    private ?string $name = null;
 
     #[ORM\Column(name: 'created_at', type: TimestampTzImmutableType::NAME, options: ['default' => 'now()'])]
     #[Groups(['org_provider:read'])]
@@ -94,6 +100,18 @@ class OrganizationProvider
     public function setProvider(?Provider $provider): static
     {
         $this->provider = $provider;
+
+        return $this;
+    }
+
+    public function getName(): ?string
+    {
+        return $this->name;
+    }
+
+    public function setName(?string $name): static
+    {
+        $this->name = $name;
 
         return $this;
     }

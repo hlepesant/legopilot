@@ -18,7 +18,7 @@ final class AcmeKeyTypeController extends AbstractController
 
     public function used(Request $request): JsonResponse
     {
-        $id = (int) $request->get('id');
+        $id = (int) $request->attributes->get('id');
         $connection = $this->registry->getManager()->getConnection();
         $usedRows = $connection->fetchAllAssociative(
             'SELECT DISTINCT key_type_id FROM acme_accounts WHERE key_type_id = :key_type_id ORDER BY key_type_id',

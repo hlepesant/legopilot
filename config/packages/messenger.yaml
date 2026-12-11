@@ -9,8 +9,22 @@ framework:
                     delay: 1000
                     multiplier: 2
 
+            # Dedicated queue for future Celery consumers (account registration).
+            acme_accounts:
+                dsn: '%env(MESSENGER_TRANSPORT_DSN)%'
+                options:
+                    exchange:
+                        name: 'acme_accounts'
+                    queues:
+                        acme_accounts: ~
+                retry_strategy:
+                    max_retries: 3
+                    delay: 1000
+                    multiplier: 2
+
         routing:
             App\Message\CertificateRequestCreated: async
+            App\Message\AcmeAccountCreated: acme_accounts
 
         # JSON payloads in the broker (the default is PHP serialization).
         serializer:
@@ -24,3 +38,4 @@ when@test:
             # Tests never talk to RabbitMQ: assert on the in-memory transport.
             transports:
                 async: 'in-memory://'
+                acme_accounts: 'in-memory://'

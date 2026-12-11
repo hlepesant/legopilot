@@ -1,7 +1,7 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { api, ApiError } from '../api'
+import { api } from '../api'
 import { isAdmin } from '../auth'
 import { formatDate } from '../format'
 
@@ -9,12 +9,6 @@ const organizations = ref([])
 const loading = ref(false)
 const error = ref('')
 const search = ref('')
-
-const form = reactive({ id: null, name: '' })
-const violations = ref({})
-const saving = ref(false)
-
-const editing = computed(() => form.id !== null)
 
 const filtered = computed(() => {
   const query = search.value.trim().toLowerCase()
@@ -34,52 +28,15 @@ async function load() {
   }
 }
 
-function edit(organization) {
-  form.id = organization.id
-  form.name = organization.name
-  violations.value = {}
-}
-
-function reset() {
-  form.id = null
-  form.name = ''
-  violations.value = {}
-}
-
-function handleError(e) {
-  if (e instanceof ApiError) {
-    violations.value = Object.fromEntries(e.violations.map((v) => [v.propertyPath, v.message]))
-    if (!e.violations.length) error.value = e.message
-  } else {
-    error.value = String(e)
-  }
-}
-
-async function submit() {
-  saving.value = true
-  violations.value = {}
-  error.value = ''
-  try {
-    await api.organizations.update(form.id, { name: form.name })
-    reset()
-    await load()
-  } catch (e) {
-    handleError(e)
-  } finally {
-    saving.value = false
-  }
-}
-
 async function remove(organization) {
   if (!window.confirm(`Delete organization "${organization.name}"? It will be hidden from the list.`)) return
 
   error.value = ''
   try {
     await api.organizations.remove(organization.id)
-    if (form.id === organization.id) reset()
     await load()
   } catch (e) {
-    handleError(e)
+    error.value = e.message
   }
 }
 
@@ -87,7 +44,7 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="page-head">
+  <section class="page-head head-wide">
     <div>
       <h2>Organizations</h2>
       <p class="muted">{{ organizations.length }} organization(s)</p>
@@ -100,22 +57,7 @@ onMounted(load)
 
   <p v-if="error" class="alert alert-error">{{ error }}</p>
 
-  <form v-if="editing" class="card form" @submit.prevent="submit">
-    <h3>Edit organization #{{ form.id }}</h3>
-    <div class="field">
-      <label for="org-name">Name</label>
-      <input id="org-name" v-model="form.name" type="text" required maxlength="255" placeholder="e.g. Lepesant" />
-      <p v-if="violations.name" class="field-error">{{ violations.name }}</p>
-    </div>
-    <div class="actions">
-      <button type="submit" class="btn btn-primary" :disabled="saving">
-        {{ saving ? 'Saving…' : 'Save changes' }}
-      </button>
-      <button type="button" class="btn" @click="reset">Cancel</button>
-    </div>
-  </form>
-
-  <div class="card">
+  <div class="card card-wide">
     <table v-if="filtered.length" class="table">
       <thead>
         <tr>
@@ -131,15 +73,31 @@ onMounted(load)
           <td>{{ organization.name }}</td>
           <td class="muted">{{ formatDate(organization.createdAt) }}</td>
           <td class="right">
-            <button class="btn btn-small" @click="edit(organization)">Edit</button>
             <RouterLink
               class="btn btn-small"
-              :to="{ name: 'users', query: { organization: `/api/organizations/${organization.id}` } }"
+              :to="{ name: 'organization-edit', params: { id: organization.id } }"
+            >Edit</RouterLink>
+            &nbsp;
+            <RouterLink
+              class="btn btn-small"
+              :to="{ name: 'organization-users', params: { id: organization.id } }"
             >Users</RouterLink>
+            &nbsp; | &nbsp;
             <RouterLink
               class="btn btn-small"
-              :to="{ name: 'certificates', query: { organization: `/api/organizations/${organization.id}` } }"
+              :to="{ name: 'organization-accounts', params: { id: organization.id } }"
+            >Accounts</RouterLink>
+            &nbsp;
+            <RouterLink
+              class="btn btn-small"
+              :to="{ name: 'organization-providers', params: { id: organization.id } }"
+            >Providers</RouterLink>
+            &nbsp;
+            <RouterLink
+              class="btn btn-small"
+              :to="{ name: 'organization-certificate-request', params: { id: organization.id } }"
             >Certificates</RouterLink>
+            &nbsp; | &nbsp;
             <button class="btn btn-small btn-danger" @click="remove(organization)">Delete</button>
           </td>
         </tr>

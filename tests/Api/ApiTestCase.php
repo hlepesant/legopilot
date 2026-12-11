@@ -97,6 +97,7 @@ abstract class ApiTestCase extends WebTestCase
         $response = $this->request('POST', '/api/organization_providers', [
             'organization' => $organizationIri,
             'provider' => $providerIri,
+            'name' => 'Configuration',
         ]);
         self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
 

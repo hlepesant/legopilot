@@ -75,12 +75,21 @@ export const api = {
   providers: {
     list: (params) => request(`/providers${query(params)}`),
     get: (id) => request(`/providers/${id}`),
+    create: (data) => request('/providers', { method: 'POST', body: JSON.stringify(data) }),
+    remove: (id) => request(`/providers/${id}`, { method: 'DELETE' }),
+    used: (id) => request(`/providers/${id}/used`),
   },
   providerParameters: {
     list: (params) => request(`/provider_parameters${query(params)}`),
+    create: (data) => request('/provider_parameters', { method: 'POST', body: JSON.stringify(data) }),
+  },
+  organizationProviderParameters: {
+    list: (params) => request(`/organization_provider_parameters${query(params)}`),
+    create: (data) => request('/organization_provider_parameters', { method: 'POST', body: JSON.stringify(data) }),
   },
   organizationProviders: {
     list: (params) => request(`/organization_providers${query(params)}`),
+    get: (id) => request(`/organization_providers/${id}`),
     create: (data) => request('/organization_providers', { method: 'POST', body: JSON.stringify(data) }),
     remove: (id) => request(`/organization_providers/${id}`, { method: 'DELETE' }),
   },
@@ -96,11 +105,22 @@ export const api = {
     update: (id, data) => request(`/certificate_requests/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
     remove: (id) => request(`/certificate_requests/${id}`, { method: 'DELETE' }),
   },
+  acmeAccounts: {
+    list: (params) => request(`/acme_accounts${query(params)}`),
+    create: (data) => request('/acme_accounts', { method: 'POST', body: JSON.stringify(data) }),
+    remove: (id) => request(`/acme_accounts/${id}`, { method: 'DELETE' }),
+    used: (id) => request(`/acme_accounts/${id}/used`),
+  },
   acmeServers: {
     list: (params) => request(`/acme_servers${query(params)}`),
+    create: (data) => request('/acme_servers', { method: 'POST', body: JSON.stringify(data) }),
+    remove: (id) => request(`/acme_servers/${id}`, { method: 'DELETE' }),
+    used: (id) => request(`/acme_servers/${id}/used`),
   },
   acmeKeyTypes: {
     list: (params) => request(`/acme_key_types${query(params)}`),
     create: (data) => request('/acme_key_types', { method: 'POST', body: JSON.stringify(data) }),
+    remove: (id) => request(`/acme_key_types/${id}`, { method: 'DELETE' }),
+    used: (id) => request(`/acme_key_types/${id}/used`),
   },
 }

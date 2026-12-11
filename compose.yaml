@@ -64,6 +64,8 @@ services:
     volumes:
       - rabbitmq-lib:/var/lib/rabbitmq/
       - rabbitmq-log:/var/log/rabbitmq
+      - ./rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+      - ./rabbitmq/load-definitions.conf:/etc/rabbitmq/conf.d/15-load-definitions.conf:ro
     healthcheck:
       test:
         - CMD
@@ -73,6 +75,14 @@ services:
       retries: 3
       timeout: 5s
       interval: 30s
+  celery:
+    build: celery/.
+    restart: unless-stopped
+    environment:
+      CELERY_BROKER_URL: amqp://celery:celery@rabbitmq:5672//
+      CELERY_CONCURRENCY: 2
+    depends_on:
+      - rabbitmq
 
 configs:
   rabbitmq-plugins:

@@ -14,3 +14,18 @@ acme_key_types_used:
     path: /api/acme_key_types/{id}/used
     controller: App\Controller\AcmeKeyTypeController::used
     methods: [GET]
+
+acme_servers_used:
+    path: /api/acme_servers/{id}/used
+    controller: App\Controller\AcmeServerController::used
+    methods: [GET]
+
+acme_accounts_used:
+    path: /api/acme_accounts/{id}/used
+    controller: App\Controller\AcmeAccountController::used
+    methods: [GET]
+
+providers_used:
+    path: /api/providers/{id}/used
+    controller: App\Controller\ProviderController::used
+    methods: [GET]

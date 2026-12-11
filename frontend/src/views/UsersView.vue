@@ -13,11 +13,14 @@ const error = ref('')
 const search = ref('')
 const roleFilter = ref('')
 
-// Organization context from the ?organization= query parameter,
-// e.g. set by the "Users" action on the organizations page.
-const organizationFilter = computed(() =>
-  typeof route.query.organization === 'string' ? route.query.organization : '',
-)
+// Organization context: from the /organizations/:id/users route parameter
+// when present, otherwise from the ?organization= query parameter.
+const organizationFilter = computed(() => {
+  if (typeof route.params.id === 'string' && route.params.id) {
+    return `/api/organizations/${route.params.id}`
+  }
+  return typeof route.query.organization === 'string' ? route.query.organization : ''
+})
 
 const newUserLocation = computed(() => ({
   name: 'user-new',
@@ -142,7 +145,7 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="page-head">
+  <section class="page-head head-wide">
     <div>
       <h2>Users</h2>
       <p class="muted">{{ users.length }} user(s)</p>
@@ -155,6 +158,7 @@ onMounted(load)
       </select>
       <input v-model="search" class="search" type="search" placeholder="Filter by username or email…" />
       <RouterLink class="btn btn-primary" :to="newUserLocation">New user</RouterLink>
+      <RouterLink class="btn" :to="{ name: 'organizations' }">Back to organizations</RouterLink>
     </div>
   </section>
 
@@ -203,7 +207,7 @@ onMounted(load)
     </div>
   </form>
 
-  <div class="card">
+  <div class="card card-wide">
     <table v-if="filtered.length" class="table">
       <thead>
         <tr>
@@ -233,7 +237,12 @@ onMounted(load)
               <button class="btn btn-small btn-danger" @click="remove(user)">Delete</button>
             </template>
             <template v-else>
-              <button class="btn btn-small" @click="edit(user)">Edit</button>
+              <RouterLink
+                v-if="route.params.id"
+                class="btn btn-small"
+                :to="{ name: 'organization-user-edit', params: { id: route.params.id, userId: user.id } }"
+              >Edit</RouterLink>
+              <button v-else class="btn btn-small" @click="edit(user)">Edit</button>
               <button v-if="user.role !== 'admin'" class="btn btn-small" @click="setStatus(user, 'disabled')">Disable</button>
             </template>
           </td>

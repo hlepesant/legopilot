@@ -7,24 +7,34 @@ namespace App\Entity;
 use ApiPlatform\Doctrine\Orm\Filter\SearchFilter;
 use ApiPlatform\Metadata\ApiFilter;
 use ApiPlatform\Metadata\ApiResource;
+use ApiPlatform\Metadata\Delete;
 use ApiPlatform\Metadata\Get;
 use ApiPlatform\Metadata\GetCollection;
+use ApiPlatform\Metadata\Post;
 use App\Repository\ProviderRepository;
+use App\State\ProviderDeleteProcessor;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
+use Symfony\Bridge\Doctrine\Validator\Constraints\UniqueEntity;
 use Symfony\Component\Serializer\Attribute\Groups;
+use Symfony\Component\Validator\Constraints as Assert;
 
 /**
- * Maps the `acme_providers` table (lego DNS provider catalog). Read-only.
+ * Maps the `acme_providers` table (lego DNS provider catalog).
  */
 #[ORM\Entity(repositoryClass: ProviderRepository::class)]
 #[ORM\Table(name: 'acme_providers')]
+#[UniqueEntity(fields: ['code'], message: 'A provider with this code already exists.')]
+#[UniqueEntity(fields: ['name'], message: 'A provider with this name already exists.')]
 #[ApiResource(
     operations: [
         new GetCollection(),
         new Get(),
+        new Post(),
+        new Delete(processor: ProviderDeleteProcessor::class),
     ],
     normalizationContext: ['groups' => ['provider:read']],
+    denormalizationContext: ['groups' => ['provider:write']],
     order: ['name' => 'ASC'],
     // Reference catalog (a few hundred rows): return everything for selects.
     paginationEnabled: false,
@@ -39,11 +49,13 @@ class Provider
     private ?int $id = null;
 
     #[ORM\Column(type: Types::TEXT, unique: true)]
-    #[Groups(['provider:read'])]
+    #[Assert\NotBlank]
+    #[Groups(['provider:read', 'provider:write'])]
     private string $code = '';
 
     #[ORM\Column(type: Types::TEXT, unique: true)]
-    #[Groups(['provider:read'])]
+    #[Assert\NotBlank]
+    #[Groups(['provider:read', 'provider:write'])]
     private string $name = '';
 
     public function getId(): ?int
@@ -56,8 +68,22 @@ class Provider
         return $this->code;
     }
 
+    public function setCode(string $code): static
+    {
+        $this->code = $code;
+
+        return $this;
+    }
+
     public function getName(): string
     {
         return $this->name;
+    }
+
+    public function setName(string $name): static
+    {
+        $this->name = $name;
+
+        return $this;
     }
 }
