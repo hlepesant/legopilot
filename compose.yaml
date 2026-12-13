@@ -75,14 +75,24 @@ services:
       retries: 3
       timeout: 5s
       interval: 30s
+  # Single Celery worker: task_queues + the SymfonyBridgeStep in
+  # celery/tasks.py subscribe the acme_accounts, acme_accounts_to_delete
+  # and messages queues, one Celery task per treatment type.
   celery:
     build: celery/.
     restart: unless-stopped
     environment:
-      CELERY_BROKER_URL: amqp://celery:celery@rabbitmq:5672//
+      CELERY_BROKER_URL: amqp://lego:lego@rabbitmq:5672//
       CELERY_CONCURRENCY: 2
+      DATABASE_URL: "postgresql://lego:lego@database:5432/lego"
+      LEGO_PATH: /app/.lego
+    volumes:
+      - lego_data:/app/.lego
     depends_on:
-      - rabbitmq
+      database:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
 
 configs:
   rabbitmq-plugins:
@@ -91,6 +101,7 @@ configs:
 volumes:
   database_data:
   frontend_node_modules:
+  lego_data:
   rabbitmq-lib:
     driver: local
   rabbitmq-log:

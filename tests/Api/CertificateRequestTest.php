@@ -218,19 +218,12 @@ final class CertificateRequestTest extends ApiTestCase
      */
     private function createAccount(string $organizationIri): array
     {
-        $keyType = $this->json($this->request('GET', '/api/acme_key_types'))[0];
-        $server = $this->json($this->request('GET', '/api/acme_servers'))[0];
+        // POST /api/acme_accounts only queues the form data nowadays; a
+        // certificate request needs a persisted account, as inserted by
+        // the Python consumer once it has processed the queue message.
+        $organizationId = (int) substr($organizationIri, strrpos($organizationIri, '/') + 1);
 
-        $response = $this->request('POST', '/api/acme_accounts', [
-            'email' => 'request-'.bin2hex(random_bytes(4)).'@example.com',
-            'organization' => $organizationIri,
-            'keyType' => '/api/acme_key_types/'.$keyType['id'],
-            'server' => '/api/acme_servers/'.$server['id'],
-            'acceptTos' => true,
-        ]);
-        self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
-
-        return $this->json($response);
+        return ['id' => $this->persistAcmeAccount($organizationId)];
     }
 
     private function removeAccount(int $accountId): void

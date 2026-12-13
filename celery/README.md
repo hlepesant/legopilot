@@ -1,0 +1,185 @@
+# Worker Celery / RabbitMQ
+
+Ce répertoire contient le code Python du **worker Celery unique**
+(service `celery` de `compose.yaml`, un seul conteneur) :
+
+- `tasks.py` : application Celery, les tâches (une par type de traitement)
+  et le consumer-step qui convertit les messages bruts Symfony en tâches ;
+- `account_registration.py` : logique d'enregistrement d'un compte ACME
+  (lookup catalogue, commande lego, lecture JSON/clé, insertion) ;
+- `account_deletion.py` : suppression des fichiers lego d'un compte ;
+- `requirements.txt` : dépendances Python (`celery`, `psycopg[binary]`) ;
+- `Dockerfile` : image `python:alpine` du service `celery` (binaire lego
+  officiel épinglé 5.9.0 inclus), volume `lego_data` pour `/app/.lego`.
+
+## Queues et tâches
+
+Symfony publie des messages bruts (JSON du DTO, pas le protocole Celery).
+Le consumer-step `SymfonyBridgeStep` (dans `tasks.py`) s'abonne aux queues
+métier, valide chaque payload, le convertit en tâche Celery publiée sur la
+queue interne `celery`, puis acquitte le message brut :
+
+| Queue RabbitMQ            | Tâche Celery                        | Traitement |
+|---------------------------|-------------------------------------|------------|
+| `acme_accounts`           | `tasks.register_acme_account`       | Enregistrement lego + insertion en base |
+| `acme_accounts_to_delete` | `tasks.delete_acme_account_files`   | Suppression des fichiers lego du compte |
+| `acme_certificate_requests` | `tasks.acme_certificate_requests` | Demandes de certificats (placeholder) |
+
+Un message brut invalide (JSON illisible, champs invalides) est rejeté sans
+réinjection ; si la publication de la tâche échoue, le message brut est
+réinjecté.
+
+## Traitement des demandes de création de comptes
+
+Le formulaire de création d'un compte ACME **n'écrit rien en base de
+données**. À la validation, Symfony publie un message
+`App\Message\AcmeAccountRegistrationRequested` (voir
+`../src/Message/AcmeAccountRegistrationRequested.php`) sur l'exchange fanout
+`acme_accounts`, routé vers la queue durable du même nom (transport
+Messenger `acme_accounts`, voir `../config/packages/messenger.yaml`).
+Le `POST /api/acme_accounts` répond `201` avec un DTO dont `id` est `null`
+(voir `../src/Dto/AcmeAccountRegistrationResponse.php`) : l'id n'existe
+qu'après insertion par la tâche.
+
+Le corps du message contient les données du formulaire, par identifiants
+numériques :
+
+```json
+{"organizationId": 1, "keyTypeId": 2, "serverId": 3, "email": "nom@example.com", "acceptTos": true}
+```
+
+Tant que le compte n'est pas inséré en base, la demande en attente est
+visible dans la liste des comptes du frontend : l'endpoint
+`GET /api/pending_acme_accounts` inspecte **sans consommer** (API
+Management RabbitMQ, `ack_requeue_true`) la queue `acme_accounts` (pas
+encore convertie par le bridge) **et** la queue de visibilité
+`acme_accounts_pending` — le bridge y publie une copie corrélée de chaque
+demande dès la conversion en tâche, et la tâche supprime sa copie quand
+elle se termine ; cette copie reste lisible pendant toute l'exécution,
+quand le message brut (déjà acquitté) et le message de tâche (non
+acquitté) sont invisibles aux peeks. Les réponses portent le statut
+`pending` ; le frontend les fusionne avec les comptes issus de la table
+`acme_accounts` (marquées « (queue) », non supprimables).
+
+La tâche `tasks.register_acme_account` (`account_registration.py`) :
+
+1. **Résolution du catalogue** : les identifiants numériques sont résolus
+   en libellés (`key_type`, `server_shortcode`, `directory_api`) et
+   l'existence de l'organisation est vérifiée, avant tout enregistrement.
+2. **Enregistrement ACME** : la commande suivante est exécutée (sans shell),
+   avec les valeurs résolues, et sa sortie est affichée dans les logs :
+
+   ```text
+   lego accounts register --accept-tos --email <email> --key-type <key_type> --server <server_shortcode>
+   ```
+
+   `--accept-tos` n'est passé que si le formulaire a accepté les TOS ;
+   sinon, l'enregistrement est impossible, la commande n'est pas exécutée
+   et rien n'est inséré. Le binaire (`LEGO_BINARY`, défaut `lego`) est
+   limité par `LEGO_TIMEOUT_SECONDS` (défaut 120 s par tentative). En cas
+   d'échec (code de retour non nul, délai dépassé, binaire absent), la
+   commande est retentée jusqu'à `LEGO_MAX_ATTEMPTS` exécutions au total
+   (défaut : 3), espacées de `LEGO_RETRY_DELAY_SECONDS` (défaut : 20 s).
+3. **Lecture des fichiers du compte** : après la commande, le JSON du
+   compte (`load_account_json`) et sa clé privée (`load_account_key`) sont
+   lus sous `<LEGO_PATH>/accounts/` (défaut `/app/.lego/accounts/`) :
+   JSON cherché d'abord sous `<server_shortcode>/<email>/account.json`,
+   puis sous le dossier réel de lego nommé d'après l'hôte du serveur CA
+   (par ex. `acme-staging-v02.api.letsencrypt.org/<email>/account.json`) ;
+   clé lue à l'emplacement exact
+   `<directory_api>/<email>/<email>.key` (repli sur la recherche par hôte
+   si `directory_api` est absent).
+4. **Insertion en base** (`insert_account`) : la ligne est insérée dans
+   `acme_accounts` avec le statut `ready` si lego a réussi, ou `error` si
+   toutes les tentatives ont échoué, avec le JSON lu dans `account_json`
+   et la clé dans `account_key` (s'ils existent), en une seule instruction
+   `INSERT ... RETURNING` dont les libellés viennent des trois `INNER
+   JOIN` des tables catalogue. Aucun `acme_accounts.id` n'est référencé.
+5. **Issue de la tâche** : succès ou épuisement des tentatives lego (ligne
+   `error` insérée) → la tâche réussit et le message est acquitté. Échecs
+   permanents (TOS refusées, catalogue introuvable, rejet FK à
+   l'insertion) → la tâche retourne un statut `rejected` sans rien
+   insérer. Fichiers du compte introuvables/illisibles après un lego
+   réussi ou erreur BDD transitoire → la tâche est retentée après
+   `LEGO_RETRY_DELAY_SECONDS` (sans nombre maximal de retentées).
+
+Attention : si le worker meurt entre l'enregistrement lego (ou
+l'insertion) et l'acquittement de la tâche, elle sera retentée —
+l'enregistrement et l'insertion peuvent alors créer une seconde ligne
+identique (aucune contrainte d'unicité ne l'empêche).
+
+## Suppression des fichiers d'un compte
+
+Le conteneur PHP n'a pas accès au stockage lego : la suppression d'un
+compte depuis la page des comptes (`DELETE /api/acme_accounts/{id}`)
+publie donc d'abord un message `{"accountId": ..., "email": ...,
+"serverId": ..., "directoryApi": ...}` dans la queue
+`acme_accounts_to_delete`, puis supprime la ligne en base. La tâche
+`tasks.delete_acme_account_files` (`account_deletion.py`) supprime alors
+les fichiers du compte sous `<LEGO_PATH>/accounts/` :
+
+- `<directory_api>/<email>/account.json`
+- `<directory_api>/<email>/<email>.key`
+
+(avec repli sur la recherche `<hôte>/<email>/...` si `directory_api` est
+absent). Le dossier du compte est retiré s'il devient vide ; les fichiers
+absents sont tolérés (suppression idempotente). En cas d'erreur de
+suppression, la tâche est retentée après `LEGO_RETRY_DELAY_SECONDS`.
+
+## Variables d'environnement
+
+| Variable               | Défaut / valeur Docker                     | Rôle |
+|------------------------|--------------------------------------------|------|
+| `CELERY_BROKER_URL`    | `amqp://lego:lego@rabbitmq:5672//`          | Broker du worker et du bridge |
+| `DATABASE_URL`         | `postgresql://lego:lego@database:5432/lego`| Base de la tâche d'enregistrement |
+| `LEGO_BINARY`          | `lego`                                     | Binaire lego (installé dans l'image) |
+| `LEGO_TIMEOUT_SECONDS` | `120`                                      | Délai maximal par tentative lego |
+| `LEGO_MAX_ATTEMPTS`    | `3`                                        | Nombre maximal d'exécutions lego |
+| `LEGO_RETRY_DELAY_SECONDS` | `20`                                   | Espacement des tentatives lego et des retentées de tâches |
+| `LEGO_PATH`            | `/app/.lego` (volume `lego_data`)          | Données lego (comptes, clés) |
+
+## Lancement
+
+Un seul conteneur, depuis la racine du projet :
+
+```bash
+docker compose up -d database rabbitmq
+docker compose build celery
+docker compose up -d celery
+```
+
+Le worker s'abonne à la queue interne `celery` (tâches converties) et,
+via le consumer-step, aux queues `acme_accounts`,
+`acme_accounts_to_delete` et `acme_certificate_requests`. Les logs du conteneur
+(`docker compose logs -f celery`) montrent la conversion des messages
+bruts en tâches et l'exécution de celles-ci.
+
+Depuis l'hôte (services Docker démarrés, binaire `lego` dans le `PATH`) :
+
+```bash
+pip install -r celery/requirements.txt
+cd celery
+CELERY_BROKER_URL=amqp://lego:lego@localhost:5672// \
+DATABASE_URL=postgresql://lego:lego@localhost:5433/lego \
+celery -A tasks worker --loglevel=INFO
+```
+
+Exemple de sortie pour une création réussie :
+
+```
+acme_accounts message converted to task tasks.register_acme_account and acknowledged
+Executing (attempt 1/3): lego accounts register --accept-tos --email nom@example.com --key-type EC384 --server letsencrypt-staging
+<lego command output>
+Read lego account file: /app/.lego/accounts/acme-staging-v02.api.letsencrypt.org/nom@example.com/account.json
+Read lego account key file: /app/.lego/accounts/acme-staging-v02.api.letsencrypt.org/nom@example.com/nom@example.com.key
+Account created for nom@example.com:
+    email: nom@example.com
+    accepttos: True
+    account_status: ready
+    account_created_at: 2026-12-11 10:45:17+00:00
+    organization_id: 1
+    organization_name: Exemple
+    key_type: EC384
+    server_shortcode: letsencrypt-staging
+    server_status: enable
+```

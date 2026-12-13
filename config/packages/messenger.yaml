@@ -4,6 +4,11 @@ framework:
             # Messages are published to RabbitMQ (see compose.yaml).
             async:
                 dsn: '%env(MESSENGER_TRANSPORT_DSN)%'
+                options:
+                    exchange:
+                        name: 'acme_certificate_requests'
+                    queues:
+                        acme_certificate_requests: ~
                 retry_strategy:
                     max_retries: 3
                     delay: 1000
@@ -22,9 +27,23 @@ framework:
                     delay: 1000
                     multiplier: 2
 
+            # Dedicated queue for the Python process deleting lego account files.
+            acme_accounts_to_delete:
+                dsn: '%env(MESSENGER_TRANSPORT_DSN)%'
+                options:
+                    exchange:
+                        name: 'acme_accounts_to_delete'
+                    queues:
+                        acme_accounts_to_delete: ~
+                retry_strategy:
+                    max_retries: 3
+                    delay: 1000
+                    multiplier: 2
+
         routing:
             App\Message\CertificateRequestCreated: async
-            App\Message\AcmeAccountCreated: acme_accounts
+            App\Message\AcmeAccountRegistrationRequested: acme_accounts
+            App\Message\AcmeAccountToDelete: acme_accounts_to_delete
 
         # JSON payloads in the broker (the default is PHP serialization).
         serializer:
@@ -39,3 +58,4 @@ when@test:
             transports:
                 async: 'in-memory://'
                 acme_accounts: 'in-memory://'
+                acme_accounts_to_delete: 'in-memory://'

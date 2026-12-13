@@ -10,7 +10,9 @@ use App\Entity\AcmeServer;
 use App\Entity\CertificateRequest;
 use App\Entity\Organization;
 use App\Entity\OrganizationProvider;
-use App\Message\AcmeAccountCreated;
+use App\Message\AcmeAccountRegistrationRequested;
+use App\Message\AcmeAccountToDelete;
+use App\Queue\PendingAcmeAccountReader;
 
 final class AcmeAccountTest extends ApiTestCase
 {
@@ -25,7 +27,9 @@ final class AcmeAccountTest extends ApiTestCase
             ->setKeyType($entityManager->getRepository(AcmeKeyType::class)->findOneBy([]))
             ->setServer($entityManager->getRepository(AcmeServer::class)->findOneBy([]))
             ->setEmail('acme-'.bin2hex(random_bytes(4)).'@example.com')
-            ->setAcceptTos(true);
+            ->setAcceptTos(true)
+            ->setAccountJson(['accountUri' => 'https://example.invalid/acct/1', 'nested' => ['a' => 1]])
+            ->setAccountKey('test-account-key-material');
         self::assertNotNull($account->getKeyType());
         self::assertNotNull($account->getServer());
         $entityManager->persist($account);
@@ -47,6 +51,19 @@ final class AcmeAccountTest extends ApiTestCase
             $response = $this->request('GET', '/api/acme_accounts/'.$accountId);
             self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
             self::assertSame($account->getEmail(), $this->json($response)['email']);
+            // account_json/account_key are stored but deliberately not exposed by the API.
+            self::assertArrayNotHasKey('account_json', $this->json($response));
+            self::assertArrayNotHasKey('accountJson', $this->json($response));
+            self::assertArrayNotHasKey('account_key', $this->json($response));
+            self::assertArrayNotHasKey('accountKey', $this->json($response));
+
+            $entityManager->clear();
+            $reloaded = $entityManager->getRepository(AcmeAccount::class)->find($accountId);
+            self::assertSame(
+                ['accountUri' => 'https://example.invalid/acct/1', 'nested' => ['a' => 1]],
+                $reloaded?->getAccountJson(),
+            );
+            self::assertSame('test-account-key-material', $reloaded?->getAccountKey());
         } finally {
             $entityManager->clear();
             $stored = $entityManager->getRepository(AcmeAccount::class)->find($accountId);
@@ -86,28 +103,80 @@ final class AcmeAccountTest extends ApiTestCase
         self::assertSame('/api/acme_servers/'.$server['id'], $created['server']);
         self::assertTrue($created['acceptTos']);
         self::assertSame('pending', $created['status']);
-
-        // The creation is published to the (in-memory, in tests) acme_accounts transport.
-        $transport = $this->client->getContainer()->get('messenger.transport.acme_accounts');
-        $envelopes = $transport->get();
-        self::assertCount(1, $envelopes);
-        $message = $envelopes[0]->getMessage();
-        self::assertInstanceOf(AcmeAccountCreated::class, $message);
-        self::assertSame($created['id'], $message->accountId);
+        // Nothing is persisted: there is no database id yet. The row will be
+        // inserted later by the Python consumer processing the queue message.
+        self::assertNull($created['id'] ?? null);
 
         try {
-            $response = $this->request('GET', '/api/acme_accounts?organization='.$organizationIri);
-            self::assertContains($created['id'], array_column($this->json($response), 'id'));
-        } finally {
             $entityManager = $this->client->getContainer()->get('doctrine')->getManager();
-            $entityManager->clear();
-            $stored = $entityManager->getRepository(AcmeAccount::class)->find($created['id']);
-            if (null !== $stored) {
-                $entityManager->remove($stored);
-                $entityManager->flush();
-            }
+            self::assertNull(
+                $entityManager->getRepository(AcmeAccount::class)->findOneBy(['email' => $email]),
+                'The account form must not be written to the database.',
+            );
+
+            // The form data is published to the (in-memory, in tests) acme_accounts transport.
+            $transport = $this->client->getContainer()->get('messenger.transport.acme_accounts');
+            $envelopes = $transport->get();
+            self::assertCount(1, $envelopes);
+            $message = $envelopes[0]->getMessage();
+            self::assertInstanceOf(AcmeAccountRegistrationRequested::class, $message);
+            self::assertSame((int) $organization['id'], $message->organizationId);
+            self::assertSame((int) $keyType['id'], $message->keyTypeId);
+            self::assertSame((int) $server['id'], $message->serverId);
+            self::assertSame($email, $message->email);
+            self::assertTrue($message->acceptTos);
+
+            // And the collection (read from the table) does not contain it yet.
+            $response = $this->request('GET', '/api/acme_accounts?organization='.$organizationIri);
+            self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+            self::assertNotContains($email, array_column($this->json($response), 'email'));
+        } finally {
             $this->request('DELETE', $organizationIri);
         }
+    }
+
+    public function testPendingQueueReaderListsQueuedAccount(): void
+    {
+        $organization = $this->createOrganization('Pending Account Org '.bin2hex(random_bytes(4)));
+        $organizationIri = '/api/organizations/'.$organization['id'];
+        $keyType = $this->json($this->request('GET', '/api/acme_key_types'))[0];
+        $server = $this->json($this->request('GET', '/api/acme_servers'))[0];
+        $email = 'pending-'.bin2hex(random_bytes(4)).'@example.com';
+
+        try {
+            $response = $this->request('POST', '/api/acme_accounts', [
+                'email' => $email,
+                'organization' => $organizationIri,
+                'keyType' => '/api/acme_key_types/'.$keyType['id'],
+                'server' => '/api/acme_servers/'.$server['id'],
+                'acceptTos' => true,
+            ]);
+            self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
+
+            // Read through the reader directly: the in-memory transport is
+            // reset between HTTP requests in tests, so a second request
+            // would no longer see the queued message.
+            $pending = $this->client->getContainer()->get(PendingAcmeAccountReader::class)->read();
+            self::assertCount(1, $pending);
+            self::assertNull($pending[0]['id']);
+            self::assertSame($email, $pending[0]['email']);
+            self::assertSame($organizationIri, $pending[0]['organization']);
+            self::assertSame('/api/acme_servers/'.$server['id'], $pending[0]['server']);
+            self::assertSame('/api/acme_key_types/'.$keyType['id'], $pending[0]['keyType']);
+            self::assertTrue($pending[0]['acceptTos']);
+            self::assertSame('pending', $pending[0]['status']);
+            self::assertNull($pending[0]['createdAt']);
+            self::assertTrue($pending[0]['pendingInQueue']);
+        } finally {
+            $this->request('DELETE', $organizationIri);
+        }
+    }
+
+    public function testPendingQueueEndpointRespondsEmptyWhenQueueIsEmpty(): void
+    {
+        $response = $this->request('GET', '/api/pending_acme_accounts');
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame([], $this->json($response));
     }
 
     public function testInvalidAccountIsRejected(): void
@@ -131,7 +200,7 @@ final class AcmeAccountTest extends ApiTestCase
     {
         $organization = $this->createOrganization('Deletable Org '.bin2hex(random_bytes(4)));
         $organizationIri = '/api/organizations/'.$organization['id'];
-        $accountId = $this->persistAccount((int) $organization['id']);
+        $accountId = $this->persistAcmeAccount((int) $organization['id']);
 
         try {
             $response = $this->request('GET', '/api/acme_accounts/'.$accountId.'/used');
@@ -146,12 +215,56 @@ final class AcmeAccountTest extends ApiTestCase
         }
     }
 
+    public function testDeletePublishesToDeleteQueue(): void
+    {
+        $organization = $this->createOrganization('Delete Files Org '.bin2hex(random_bytes(4)));
+        $organizationIri = '/api/organizations/'.$organization['id'];
+        $email = 'delete-files-'.bin2hex(random_bytes(4)).'@example.com';
+
+        $entityManager = $this->client->getContainer()->get('doctrine')->getManager();
+        $server = $entityManager->getRepository(AcmeServer::class)->findOneBy(['shortcode' => 'letsencrypt-staging']);
+        self::assertNotNull($server);
+        self::assertSame('acme-staging-v02.api.letsencrypt.org', $server->getDirectoryApi());
+
+        $account = (new AcmeAccount())
+            ->setOrganization($entityManager->getRepository(Organization::class)->find($organization['id']))
+            ->setKeyType($entityManager->getRepository(AcmeKeyType::class)->findOneBy([]))
+            ->setServer($server)
+            ->setEmail($email)
+            ->setAcceptTos(true);
+        $entityManager->persist($account);
+        $entityManager->flush();
+        $accountId = (int) $account->getId();
+
+        try {
+            self::assertSame(204, $this->request('DELETE', '/api/acme_accounts/'.$accountId)->getStatusCode());
+
+            // The PHP container cannot reach the lego storage: deletion of
+            // account.json/<email>.key is delegated to the Python delete
+            // consumer through the acme_accounts_to_delete queue.
+            $transport = $this->client->getContainer()->get('messenger.transport.acme_accounts_to_delete');
+            $envelopes = $transport->get();
+            self::assertCount(1, $envelopes);
+            $message = $envelopes[0]->getMessage();
+            self::assertInstanceOf(AcmeAccountToDelete::class, $message);
+            self::assertSame($accountId, $message->accountId);
+            self::assertSame($email, $message->email);
+            self::assertSame((int) $server->getId(), $message->serverId);
+            self::assertSame('acme-staging-v02.api.letsencrypt.org', $message->directoryApi);
+
+            self::assertSame(404, $this->request('GET', '/api/acme_accounts/'.$accountId)->getStatusCode());
+        } finally {
+            $this->removeEntity(AcmeAccount::class, $accountId);
+            $this->request('DELETE', $organizationIri);
+        }
+    }
+
     public function testAccountUsedByCertificateRequestIsReportedUsed(): void
     {
         $organization = $this->createOrganization('Used Account Org '.bin2hex(random_bytes(4)));
         $organizationIri = '/api/organizations/'.$organization['id'];
         $organizationProvider = $this->createOrganizationProvider($organizationIri, $this->providerIri());
-        $accountId = $this->persistAccount((int) $organization['id']);
+        $accountId = $this->persistAcmeAccount((int) $organization['id']);
 
         $entityManager = $this->client->getContainer()->get('doctrine')->getManager();
         $entityManager->clear();
@@ -176,22 +289,6 @@ final class AcmeAccountTest extends ApiTestCase
             $this->request('DELETE', '/api/organization_providers/'.$organizationProvider['id']);
             $this->request('DELETE', $organizationIri);
         }
-    }
-
-    private function persistAccount(int $organizationId): int
-    {
-        $entityManager = $this->client->getContainer()->get('doctrine')->getManager();
-        $entityManager->clear();
-        $account = (new AcmeAccount())
-            ->setOrganization($entityManager->getRepository(Organization::class)->find($organizationId))
-            ->setKeyType($entityManager->getRepository(AcmeKeyType::class)->findOneBy([]))
-            ->setServer($entityManager->getRepository(AcmeServer::class)->findOneBy([]))
-            ->setEmail('delete-'.bin2hex(random_bytes(4)).'@example.com')
-            ->setAcceptTos(true);
-        $entityManager->persist($account);
-        $entityManager->flush();
-
-        return (int) $account->getId();
     }
 
     /**

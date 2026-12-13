@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Controller;
 
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
+use App\Queue\PendingAcmeAccountReader;
 use Doctrine\Persistence\ManagerRegistry;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -13,7 +14,18 @@ final class AcmeAccountController extends AbstractController
 {
     public function __construct(
         private readonly ManagerRegistry $registry,
+        private readonly PendingAcmeAccountReader $pendingAcmeAccounts,
     ) {
+    }
+
+    /**
+     * Account registration requests still waiting in the RabbitMQ
+     * `acme_accounts` queue (peeked without consuming), shaped like
+     * persisted accounts for display alongside the table contents.
+     */
+    public function pending(): JsonResponse
+    {
+        return $this->json($this->pendingAcmeAccounts->read());
     }
 
     public function used(Request $request): JsonResponse

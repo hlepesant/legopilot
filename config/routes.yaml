@@ -25,6 +25,11 @@ acme_accounts_used:
     controller: App\Controller\AcmeAccountController::used
     methods: [GET]
 
+acme_accounts_pending:
+    path: /api/pending_acme_accounts
+    controller: App\Controller\AcmeAccountController::pending
+    methods: [GET]
+
 providers_used:
     path: /api/providers/{id}/used
     controller: App\Controller\ProviderController::used

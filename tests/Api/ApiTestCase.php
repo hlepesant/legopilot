@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace App\Tests\Api;
 
+use App\Entity\AcmeAccount;
+use App\Entity\AcmeKeyType;
+use App\Entity\AcmeServer;
+use App\Entity\Organization;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\HttpFoundation\Response;
@@ -77,6 +81,30 @@ abstract class ApiTestCase extends WebTestCase
         self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
 
         return $this->json($response);
+    }
+
+    /**
+     * Persists an ACME account row directly, as the Python consumer does
+     * after processing a queued registration request. Tests needing a
+     * certificate request cannot rely on POST /api/acme_accounts anymore:
+     * it only queues the form data, without writing to the database.
+     */
+    protected function persistAcmeAccount(int $organizationId): int
+    {
+        $entityManager = $this->client->getContainer()->get('doctrine')->getManager();
+        $account = (new AcmeAccount())
+            ->setOrganization($entityManager->getRepository(Organization::class)->find($organizationId))
+            ->setKeyType($entityManager->getRepository(AcmeKeyType::class)->findOneBy([]))
+            ->setServer($entityManager->getRepository(AcmeServer::class)->findOneBy([]))
+            ->setEmail('persisted-'.bin2hex(random_bytes(4)).'@example.com')
+            ->setAcceptTos(true)
+            ->setStatus(AcmeAccount::STATUS_READY);
+        self::assertNotNull($account->getKeyType());
+        self::assertNotNull($account->getServer());
+        $entityManager->persist($account);
+        $entityManager->flush();
+
+        return (int) $account->getId();
     }
 
     protected function providerIri(string $code = 'infomaniak'): string

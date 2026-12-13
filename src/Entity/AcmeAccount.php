@@ -12,7 +12,9 @@ use ApiPlatform\Metadata\Get;
 use ApiPlatform\Metadata\GetCollection;
 use ApiPlatform\Metadata\Post;
 use App\Doctrine\TimestampTzImmutableType;
+use App\Dto\AcmeAccountRegistrationResponse;
 use App\Repository\AcmeAccountRepository;
+use App\State\AcmeAccountDeleteProcessor;
 use App\State\AcmeAccountProcessor;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -29,8 +31,10 @@ use Symfony\Component\Validator\Constraints as Assert;
     operations: [
         new GetCollection(),
         new Get(),
-        new Post(processor: AcmeAccountProcessor::class),
-        new Delete(),
+        // The POST queues the form data without persisting it, so it
+        // answers with a registration response DTO rather than the entity.
+        new Post(processor: AcmeAccountProcessor::class, output: AcmeAccountRegistrationResponse::class),
+        new Delete(processor: AcmeAccountDeleteProcessor::class),
     ],
     normalizationContext: ['groups' => ['acme_account:read']],
     denormalizationContext: ['groups' => ['acme_account:write']],
@@ -45,6 +49,8 @@ use Symfony\Component\Validator\Constraints as Assert;
 class AcmeAccount
 {
     public const STATUS_PENDING = 'pending';
+    public const STATUS_READY = 'ready';
+    public const STATUS_ERROR = 'error';
 
     #[ORM\Id]
     #[ORM\GeneratedValue(strategy: 'IDENTITY')]
@@ -86,6 +92,23 @@ class AcmeAccount
     #[Assert\Length(max: 20)]
     #[Groups(['acme_account:read', 'acme_account:write'])]
     private string $status = self::STATUS_PENDING;
+
+    /**
+     * JSON data associated with the registered account (null until stored).
+     * Deliberately not exposed through the API serialization groups: such
+     * data may contain account key material.
+     *
+     * @var array<string, mixed>|null
+     */
+    #[ORM\Column(name: 'account_json', type: Types::JSON, nullable: true)]
+    private ?array $accountJson = null;
+
+    /**
+     * Account key material (null until stored). Deliberately not exposed
+     * through the API serialization groups.
+     */
+    #[ORM\Column(name: 'account_key', type: Types::TEXT, nullable: true)]
+    private ?string $accountKey = null;
 
     #[ORM\Column(name: 'created_at', type: TimestampTzImmutableType::NAME, options: ['default' => 'now()'])]
     #[Groups(['acme_account:read'])]
@@ -169,6 +192,36 @@ class AcmeAccount
     public function setStatus(string $status): static
     {
         $this->status = $status;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function getAccountJson(): ?array
+    {
+        return $this->accountJson;
+    }
+
+    /**
+     * @param array<string, mixed>|null $accountJson
+     */
+    public function setAccountJson(?array $accountJson): static
+    {
+        $this->accountJson = $accountJson;
+
+        return $this;
+    }
+
+    public function getAccountKey(): ?string
+    {
+        return $this->accountKey;
+    }
+
+    public function setAccountKey(?string $accountKey): static
+    {
+        $this->accountKey = $accountKey;
 
         return $this;
     }

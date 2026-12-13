@@ -6,34 +6,40 @@ namespace App\State;
 
 use ApiPlatform\Metadata\Operation;
 use ApiPlatform\State\ProcessorInterface;
+use App\Dto\AcmeAccountRegistrationResponse;
 use App\Entity\AcmeAccount;
-use App\Message\AcmeAccountCreated;
-use Symfony\Component\DependencyInjection\Attribute\Autowire;
+use App\Message\AcmeAccountRegistrationRequested;
 use Symfony\Component\Messenger\MessageBusInterface;
 
 /**
- * Persists the ACME account, then publishes its ID to the `acme_accounts`
- * RabbitMQ queue (Messenger transport) for the future Celery consumer.
+ * Publishes the submitted account form data to the `acme_accounts` RabbitMQ
+ * queue (Messenger transport) WITHOUT persisting anything: the
+ * `acme_accounts` row is inserted later by the Python consumer
+ * (`celery/consume_acme_accounts.py`), which acknowledges the message once
+ * the account has been processed.
  *
- * @implements ProcessorInterface<AcmeAccount, AcmeAccount>
+ * Validation still happens on the entity before this processor runs, so an
+ * invalid form is rejected (422) and nothing is published. The response is
+ * a DTO mirroring the account representation with a null id (see
+ * {@see AcmeAccountRegistrationResponse}).
+ *
+ * @implements ProcessorInterface<AcmeAccount, AcmeAccountRegistrationResponse>
  */
 final class AcmeAccountProcessor implements ProcessorInterface
 {
     public function __construct(
-        #[Autowire(service: 'api_platform.doctrine.orm.state.persist_processor')]
-        private readonly ProcessorInterface $persistProcessor,
         private readonly MessageBusInterface $messageBus,
     ) {
     }
 
     public function process(mixed $data, Operation $operation, array $uriVariables = [], array $context = []): mixed
     {
-        $result = $this->persistProcessor->process($data, $operation, $uriVariables, $context);
+        if ($data instanceof AcmeAccount) {
+            $this->messageBus->dispatch(AcmeAccountRegistrationRequested::fromEntity($data));
 
-        if ($data instanceof AcmeAccount && null !== $data->getId()) {
-            $this->messageBus->dispatch(AcmeAccountCreated::fromEntity($data));
+            return AcmeAccountRegistrationResponse::fromEntity($data);
         }
 
-        return $result;
+        return $data;
     }
 }

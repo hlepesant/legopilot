@@ -107,6 +107,7 @@ export const api = {
   },
   acmeAccounts: {
     list: (params) => request(`/acme_accounts${query(params)}`),
+    pendingInQueue: () => request('/pending_acme_accounts'),
     create: (data) => request('/acme_accounts', { method: 'POST', body: JSON.stringify(data) }),
     remove: (id) => request(`/acme_accounts/${id}`, { method: 'DELETE' }),
     used: (id) => request(`/acme_accounts/${id}/used`),

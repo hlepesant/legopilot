@@ -49,6 +49,16 @@ class AcmeServer
     #[Groups(['acme_server:read', 'acme_server:write'])]
     private string $shortcode = '';
 
+    #[ORM\Column(name: 'directory_url', type: Types::TEXT, nullable: true)]
+    #[Assert\Url]
+    #[Groups(['acme_server:read', 'acme_server:write'])]
+    private ?string $directoryUrl = null;
+
+    #[ORM\Column(name: 'directory_api', type: Types::TEXT, nullable: true)]
+    #[Assert\Length(max: 253)]
+    #[Groups(['acme_server:read', 'acme_server:write'])]
+    private ?string $directoryApi = null;
+
     #[ORM\Column(type: Types::STRING, length: 10, options: ['default' => self::STATUS_DISABLE])]
     #[Assert\NotBlank]
     #[Assert\Length(max: 10)]
@@ -68,6 +78,30 @@ class AcmeServer
     public function setShortcode(string $shortcode): static
     {
         $this->shortcode = $shortcode;
+
+        return $this;
+    }
+
+    public function getDirectoryUrl(): ?string
+    {
+        return $this->directoryUrl;
+    }
+
+    public function setDirectoryUrl(?string $directoryUrl): static
+    {
+        $this->directoryUrl = $directoryUrl;
+
+        return $this;
+    }
+
+    public function getDirectoryApi(): ?string
+    {
+        return $this->directoryApi;
+    }
+
+    public function setDirectoryApi(?string $directoryApi): static
+    {
+        $this->directoryApi = $directoryApi;
 
         return $this;
     }

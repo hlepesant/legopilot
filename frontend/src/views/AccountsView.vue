@@ -15,6 +15,7 @@ const deletingId = ref(null)
 const search = ref('')
 const loading = ref(false)
 const error = ref('')
+const queueError = ref('')
 
 // Organization context: from the /organizations/:id/accounts route
 // parameter when present, otherwise from ?organization=.
@@ -57,6 +58,7 @@ function serverLabel(iri) {
 async function load() {
   loading.value = true
   error.value = ''
+  queueError.value = ''
   try {
     const [accountList, organizationList, keyTypeList, serverList] = await Promise.all([
       api.acmeAccounts.list(organizationFilter.value ? { organization: organizationFilter.value } : undefined),
@@ -64,18 +66,39 @@ async function load() {
       api.acmeKeyTypes.list(),
       api.acmeServers.list(),
     ])
-    accounts.value = accountList
     organizations.value = organizationList
     keyTypes.value = keyTypeList
     servers.value = serverList
+
+    // The creation form only queues the account data now: peek the waiting
+    // queue messages and merge them (status 'pending', no database id yet)
+    // after the persisted accounts. A failure here must not hide the table
+    // contents, hence the separate warning.
+    let pendingList = []
+    try {
+      pendingList = await api.acmeAccounts.pendingInQueue()
+    } catch (e) {
+      queueError.value = `Queued accounts unavailable: ${e.message}`
+    }
+    const pendingFiltered = organizationFilter.value
+      ? pendingList.filter((account) => account.organization === organizationFilter.value)
+      : pendingList
+    accounts.value = [
+      ...accountList.map((account) => ({ ...account, _key: `db-${account.id}` })),
+      ...pendingFiltered.map((account, index) => ({ ...account, _key: `queue-${index}` })),
+    ]
+
     // Delete stays disabled until the usage check confirms the account is
-    // not referenced by any certificate request.
+    // not referenced by any certificate request. Queued accounts have no
+    // id yet, so they are excluded from the check (and from deletion).
     usedById.value = {}
     const usedEntries = await Promise.all(
-      accounts.value.map(async (account) => [
-        account.id,
-        (await api.acmeAccounts.used(account.id)).used,
-      ]),
+      accounts.value
+        .filter((account) => account.id !== null)
+        .map(async (account) => [
+          account.id,
+          (await api.acmeAccounts.used(account.id)).used,
+        ]),
     )
     usedById.value = Object.fromEntries(usedEntries)
   } catch (e) {
@@ -116,12 +139,16 @@ onMounted(load)
     </div>
     <div class="filters">
       <input v-model="search" class="search" type="search" placeholder="Filter by email…" />
+      <button class="btn" type="button" :disabled="loading" title="Refresh" aria-label="Refresh" @click="load">
+        <span class="refresh-icon" :class="{ spinning: loading }" aria-hidden="true">↻</span>
+      </button>
       <RouterLink class="btn btn-primary" :to="newAccountLocation">New account</RouterLink>
       <RouterLink class="btn" :to="{ name: 'organizations' }">Back to organizations</RouterLink>
     </div>
   </section>
 
   <p v-if="error" class="alert alert-error">{{ error }}</p>
+  <p v-if="queueError" class="alert alert-error">{{ queueError }}</p>
 
   <div class="card card-wide">
     <table v-if="filteredAccounts.length" class="table">
@@ -137,7 +164,7 @@ onMounted(load)
         </tr>
       </thead>
       <tbody>
-        <tr v-for="account in filteredAccounts" :key="account.id">
+        <tr v-for="account in filteredAccounts" :key="account._key">
           <td>{{ account.email }}</td>
           <td class="mono">{{ serverLabel(account.server) }}</td>
           <td class="mono">{{ keyTypeLabel(account.keyType) }}</td>
@@ -146,13 +173,16 @@ onMounted(load)
               {{ account.acceptTos ? 'yes' : 'no' }}
             </span>
           </td>
-          <td><span class="badge" :class="`badge-${account.status}`">{{ account.status }}</span></td>
+          <td>
+            <span class="badge" :class="`badge-${account.status}`">{{ account.status }}</span>
+            <span v-if="account.pendingInQueue" class="muted">(queue)</span>
+          </td>
           <td class="muted">{{ formatDate(account.createdAt) }}</td>
           <td class="right">
             <button
               class="btn btn-small btn-danger"
-              :disabled="usedById[account.id] !== false || deletingId === account.id"
-              :title="usedById[account.id] ? 'Used in a certificate request' : undefined"
+              :disabled="account.id === null || usedById[account.id] !== false || deletingId === account.id"
+              :title="account.pendingInQueue ? 'Pending in queue — not yet in the database' : usedById[account.id] ? 'Used in a certificate request' : undefined"
               @click="remove(account)"
             >
               {{ deletingId === account.id ? 'Deleting…' : 'Delete' }}

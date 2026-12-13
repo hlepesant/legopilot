@@ -98,15 +98,32 @@ ON CONFLICT (type) DO NOTHING;
 
 -- Serveurs ACME (autorités de certification / fournisseurs de CA).
 CREATE TABLE IF NOT EXISTS acme_servers (
-  id        integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  shortcode varchar NOT NULL UNIQUE,
-  status    varchar(10) NOT NULL DEFAULT 'disable'
+  id            integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  shortcode     varchar NOT NULL UNIQUE,
+  directory_url text,
+  directory_api text,
+  status        varchar(10) NOT NULL DEFAULT 'disable'
 );
 
-INSERT INTO acme_servers (shortcode) VALUES
-  ('actalis'), ('digicert'), ('freessl'), ('globalsign'), ('googletrust'), ('googletrust-staging'),
-  ('letsencrypt'), ('letsencrypt-staging'), ('litessl'), ('peeringhub'), ('sslcomecc'), ('sslcomrsa'),
-  ('sectigo'), ('sectigoev'), ('sectigoov'), ('zerossl')
+-- Directory URLs relevées dans https://go-acme.github.io/lego/advanced/caservers/
+-- directory_api : partie hôte de la Directory URL.
+INSERT INTO acme_servers (shortcode, directory_url, directory_api) VALUES
+  ('actalis', 'https://acme-api.actalis.com/acme/directory', 'acme-api.actalis.com'),
+  ('digicert', 'https://one.digicert.com/mpki/api/v1/acme/v2/directory', 'one.digicert.com'),
+  ('freessl', 'https://acmepro.freessl.cn/v2/DV', 'acmepro.freessl.cn'),
+  ('globalsign', 'https://emea.acme.atlas.globalsign.com/directory', 'emea.acme.atlas.globalsign.com'),
+  ('googletrust', 'https://dv.acme-v02.api.pki.goog/directory', 'dv.acme-v02.api.pki.goog'),
+  ('googletrust-staging', 'https://dv.acme-v02.test-api.pki.goog/directory', 'dv.acme-v02.test-api.pki.goog'),
+  ('letsencrypt', 'https://acme-v02.api.letsencrypt.org/directory', 'acme-v02.api.letsencrypt.org'),
+  ('letsencrypt-staging', 'https://acme-staging-v02.api.letsencrypt.org/directory', 'acme-staging-v02.api.letsencrypt.org'),
+  ('litessl', 'https://acme.litessl.com/acme/v2/directory', 'acme.litessl.com'),
+  ('peeringhub', 'https://stica.peeringhub.io/acme', 'stica.peeringhub.io'),
+  ('sslcomecc', 'https://acme.ssl.com/sslcom-dv-ecc', 'acme.ssl.com'),
+  ('sslcomrsa', 'https://acme.ssl.com/sslcom-dv-rsa', 'acme.ssl.com'),
+  ('sectigo', 'https://acme.sectigo.com/v2/DV', 'acme.sectigo.com'),
+  ('sectigoev', 'https://acme.sectigo.com/v2/EV', 'acme.sectigo.com'),
+  ('sectigoov', 'https://acme.sectigo.com/v2/OV', 'acme.sectigo.com'),
+  ('zerossl', 'https://acme.zerossl.com/v2/DV90', 'acme.zerossl.com')
 ON CONFLICT (shortcode) DO NOTHING;
 
 -- Comptes ACME : correspondance email / acceptation des conditions générales.
@@ -118,6 +135,8 @@ CREATE TABLE IF NOT EXISTS acme_accounts (
   email          text        NOT NULL,  -- adresse de l'ACME (ex. Let's Encrypt)
   accepttos      boolean     NOT NULL DEFAULT false,  -- conditions générales acceptées
   status         varchar(20) NOT NULL DEFAULT 'pending',
+  account_json   json,                    -- données du compte au format JSON
+  account_key    text,                    -- clé du compte (matériel sensible)
   created_at     timestamptz NOT NULL DEFAULT now()
 );
 

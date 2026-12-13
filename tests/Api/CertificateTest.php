@@ -112,17 +112,10 @@ final class CertificateTest extends ApiTestCase
         $organizationIri = '/api/organizations/'.$organization['id'];
         $organizationProvider = $this->createOrganizationProvider($organizationIri, $this->providerIri());
         $organizationProviderIri = '/api/organization_providers/'.$organizationProvider['id'];
-        $keyType = $this->json($this->request('GET', '/api/acme_key_types'))[0];
-        $server = $this->json($this->request('GET', '/api/acme_servers'))[0];
-        $accountResponse = $this->request('POST', '/api/acme_accounts', [
-            'email' => 'cert-'.bin2hex(random_bytes(4)).'@example.com',
-            'organization' => $organizationIri,
-            'keyType' => '/api/acme_key_types/'.$keyType['id'],
-            'server' => '/api/acme_servers/'.$server['id'],
-            'acceptTos' => true,
-        ]);
-        self::assertSame(201, $accountResponse->getStatusCode(), (string) $accountResponse->getContent());
-        $accountIri = '/api/acme_accounts/'.$this->json($accountResponse)['id'];
+        // Persisted directly, as the Python consumer inserts the row after
+        // processing the queued registration request (POST no longer does).
+        $accountId = $this->persistAcmeAccount((int) $organization['id']);
+        $accountIri = '/api/acme_accounts/'.$accountId;
 
         $response = $this->request('POST', '/api/certificate_requests', [
             'organization' => $organizationIri,
