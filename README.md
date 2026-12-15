@@ -364,7 +364,7 @@ src/Doctrine/           Custom Doctrine type for PostgreSQL timestamptz
 src/State/              UserPasswordProcessor (password hashing)
 src/Controller/         "/" redirects to the API docs
 tests/Api/              Functional API tests
-Dockerfile              PHP 8.4 CLI image (pdo_pgsql, intl, amqp) for the dev server
+backend/Dockerfile      PHP 8.4 CLI image (pdo_pgsql, intl, amqp) for the dev server
 compose.yaml            PHP dev server + Vue dev server + PostgreSQL 17
 config/packages/        Symfony/API Platform/Doctrine configuration
 ```

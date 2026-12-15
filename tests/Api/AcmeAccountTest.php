@@ -75,6 +75,56 @@ final class AcmeAccountTest extends ApiTestCase
         }
     }
 
+    public function testDownloadReadyAccountReturnsZipWithAccountJsonAndKey(): void
+    {
+        $organization = $this->createOrganization('Download Org '.bin2hex(random_bytes(4)));
+        $organizationIri = '/api/organizations/'.$organization['id'];
+        $email = 'download-'.bin2hex(random_bytes(4)).'@example.com';
+        $accountJson = ['accountUri' => 'https://example.invalid/acct/1', 'nested' => ['a' => 1]];
+        $accountKey = "-----BEGIN EC PRIVATE KEY-----\ntest-key-material\n-----END EC PRIVATE KEY-----\n";
+        $accountId = $this->persistAccount((int) $organization['id'], $email, AcmeAccount::STATUS_READY, $accountJson, $accountKey);
+
+        try {
+            $response = $this->request('GET', '/api/acme_accounts/'.$accountId.'/download');
+            self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+            self::assertStringContainsString('application/zip', (string) $response->headers->get('Content-Type'));
+            self::assertStringContainsString('attachment', (string) $response->headers->get('Content-Disposition'));
+            self::assertStringContainsString($email.'.zip', (string) $response->headers->get('Content-Disposition'));
+
+            $entries = $this->unzipStored((string) $response->getContent());
+            self::assertSame(['account.json', $email.'.key'], array_keys($entries));
+            self::assertSame($accountJson, json_decode($entries['account.json'], true, 512, \JSON_THROW_ON_ERROR));
+            self::assertSame($accountKey, $entries[$email.'.key']);
+        } finally {
+            $this->removeEntity(AcmeAccount::class, $accountId);
+            $this->request('DELETE', $organizationIri);
+        }
+    }
+
+    public function testDownloadIsRejectedForNonReadyOrIncompleteAccount(): void
+    {
+        $organization = $this->createOrganization('Download Reject Org '.bin2hex(random_bytes(4)));
+        $organizationIri = '/api/organizations/'.$organization['id'];
+        $suffix = bin2hex(random_bytes(4));
+        $pendingId = $this->persistAccount((int) $organization['id'], 'pending-'.$suffix.'@example.com', AcmeAccount::STATUS_PENDING, ['a' => 1], 'some-key');
+        $incompleteId = $this->persistAccount((int) $organization['id'], 'incomplete-'.$suffix.'@example.com', AcmeAccount::STATUS_READY, null, null);
+
+        try {
+            $response = $this->request('GET', '/api/acme_accounts/'.$pendingId.'/download');
+            self::assertSame(409, $response->getStatusCode(), (string) $response->getContent());
+
+            $response = $this->request('GET', '/api/acme_accounts/'.$incompleteId.'/download');
+            self::assertSame(409, $response->getStatusCode(), (string) $response->getContent());
+
+            $response = $this->request('GET', '/api/acme_accounts/999999/download');
+            self::assertSame(404, $response->getStatusCode(), (string) $response->getContent());
+        } finally {
+            $this->removeEntity(AcmeAccount::class, $pendingId);
+            $this->removeEntity(AcmeAccount::class, $incompleteId);
+            $this->request('DELETE', $organizationIri);
+        }
+    }
+
     public function testUnknownAccountReturns404(): void
     {
         self::assertSame(404, $this->request('GET', '/api/acme_accounts/999999')->getStatusCode());
@@ -289,6 +339,58 @@ final class AcmeAccountTest extends ApiTestCase
             $this->request('DELETE', '/api/organization_providers/'.$organizationProvider['id']);
             $this->request('DELETE', $organizationIri);
         }
+    }
+
+    /**
+     * @param array<string, mixed>|null $accountJson
+     */
+    private function persistAccount(int $organizationId, string $email, string $status, ?array $accountJson, ?string $accountKey): int
+    {
+        $entityManager = $this->client->getContainer()->get('doctrine')->getManager();
+        $account = (new AcmeAccount())
+            ->setOrganization($entityManager->getRepository(Organization::class)->find($organizationId))
+            ->setKeyType($entityManager->getRepository(AcmeKeyType::class)->findOneBy([]))
+            ->setServer($entityManager->getRepository(AcmeServer::class)->findOneBy([]))
+            ->setEmail($email)
+            ->setAcceptTos(true)
+            ->setStatus($status)
+            ->setAccountJson($accountJson)
+            ->setAccountKey($accountKey);
+        self::assertNotNull($account->getKeyType());
+        self::assertNotNull($account->getServer());
+        $entityManager->persist($account);
+        $entityManager->flush();
+
+        return (int) $account->getId();
+    }
+
+    /**
+     * Parses the stored (uncompressed) entries of a ZIP archive built by
+     * ZipWriter, asserting the central directory follows the entries.
+     *
+     * @return array<string, string>
+     */
+    private function unzipStored(string $zip): array
+    {
+        $entries = [];
+        $offset = 0;
+        while (substr($zip, $offset, 4) === "PK\x03\x04") {
+            $header = unpack(
+                'vversion/vflags/vmethod/vtime/vdate/Vcrc/Vcompressed/Vsize/vnameLen/vextraLen',
+                substr($zip, $offset + 4, 26),
+            );
+            self::assertIsArray($header);
+            $name = substr($zip, $offset + 30, $header['nameLen']);
+            $entries[$name] = substr(
+                $zip,
+                $offset + 30 + $header['nameLen'] + $header['extraLen'],
+                $header['compressed'],
+            );
+            $offset += 30 + $header['nameLen'] + $header['extraLen'] + $header['compressed'];
+        }
+        self::assertSame("PK\x01\x02", substr($zip, $offset, 4), 'Central directory should follow the entries.');
+
+        return $entries;
     }
 
     /**

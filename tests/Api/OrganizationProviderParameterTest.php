@@ -148,6 +148,36 @@ final class OrganizationProviderParameterTest extends ApiTestCase
         }
     }
 
+    public function testEncryptionKeyStatusReflectsPresenceOfAppEncryptionKey(): void
+    {
+        $response = $this->request('GET', '/api/encryption_key_status');
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        self::assertTrue($this->json($response)['encryptionKeyConfigured']);
+
+        $previousServer = $_SERVER['APP_ENCRYPTION_KEY'] ?? null;
+        $previousEnv = $_ENV['APP_ENCRYPTION_KEY'] ?? null;
+        $previousGetenv = getenv('APP_ENCRYPTION_KEY');
+        unset($_SERVER['APP_ENCRYPTION_KEY'], $_ENV['APP_ENCRYPTION_KEY']);
+        putenv('APP_ENCRYPTION_KEY');
+
+        try {
+            $response = $this->request('GET', '/api/encryption_key_status');
+            self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+            self::assertFalse($this->json($response)['encryptionKeyConfigured']);
+            self::assertFalse(SecretValueEncryptor::isConfigured());
+        } finally {
+            if (null !== $previousServer) {
+                $_SERVER['APP_ENCRYPTION_KEY'] = $previousServer;
+            }
+            if (null !== $previousEnv) {
+                $_ENV['APP_ENCRYPTION_KEY'] = $previousEnv;
+            }
+            if (false !== $previousGetenv) {
+                putenv('APP_ENCRYPTION_KEY='.$previousGetenv);
+            }
+        }
+    }
+
     /**
      * @return array{0: int, 1: array{secret: int, plain: int, empty: int}}
      */

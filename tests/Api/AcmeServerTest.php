@@ -86,6 +86,30 @@ final class AcmeServerTest extends ApiTestCase
         }
     }
 
+    public function testPatchTogglesStatusBetweenDisableAndEnable(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $response = $this->request('POST', '/api/acme_servers', ['shortcode' => 'tmp-toggle-'.$suffix]);
+        self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
+        $id = $this->json($response)['id'];
+        self::assertSame('disable', $this->json($response)['status']);
+
+        try {
+            $response = $this->request('PATCH', '/api/acme_servers/'.$id, ['status' => 'enable']);
+            self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+            self::assertSame('enable', $this->json($response)['status']);
+
+            $response = $this->request('PATCH', '/api/acme_servers/'.$id, ['status' => 'disable']);
+            self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+            self::assertSame('disable', $this->json($response)['status']);
+
+            $response = $this->request('PATCH', '/api/acme_servers/'.$id, ['status' => 'bogus']);
+            self::assertSame(422, $response->getStatusCode(), (string) $response->getContent());
+        } finally {
+            $this->request('DELETE', '/api/acme_servers/'.$id);
+        }
+    }
+
     public function testCreateServerDefaultsToDisableAndAcceptsStatus(): void
     {
         $suffix = bin2hex(random_bytes(4));

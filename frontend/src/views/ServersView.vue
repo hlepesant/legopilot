@@ -5,6 +5,7 @@ import { api } from '../api'
 
 const servers = ref([])
 const usedById = ref({})
+const togglingId = ref(null)
 const deletingId = ref(null)
 const loading = ref(false)
 const error = ref('')
@@ -30,6 +31,20 @@ async function load() {
     error.value = e.message
   } finally {
     loading.value = false
+  }
+}
+
+async function toggleStatus(server) {
+  const nextStatus = server.status === 'enable' ? 'disable' : 'enable'
+  togglingId.value = server.id
+  error.value = ''
+  try {
+    const updated = await api.acmeServers.update(server.id, { status: nextStatus })
+    server.status = updated?.status ?? nextStatus
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    togglingId.value = null
   }
 }
 
@@ -79,8 +94,16 @@ onMounted(load)
           <td><span class="badge" :class="server.status === 'enable' ? 'badge-valid' : ''">{{ server.status }}</span></td>
           <td class="right">
             <button
+              class="btn btn-small"
+              :disabled="togglingId === server.id || deletingId === server.id"
+              :title="server.status === 'enable' ? 'Disable this server' : 'Enable this server'"
+              @click="toggleStatus(server)"
+            >
+              {{ togglingId === server.id ? 'Switching…' : server.status === 'enable' ? 'Disable' : 'Enable' }}
+            </button>
+            <button
               class="btn btn-small btn-danger"
-              :disabled="usedById[server.id] !== false || deletingId === server.id"
+              :disabled="usedById[server.id] !== false || deletingId === server.id || togglingId === server.id"
               :title="usedById[server.id] ? 'Used in an ACME account' : undefined"
               @click="remove(server)"
             >

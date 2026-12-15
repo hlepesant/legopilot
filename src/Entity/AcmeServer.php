@@ -10,6 +10,7 @@ use ApiPlatform\Metadata\ApiResource;
 use ApiPlatform\Metadata\Delete;
 use ApiPlatform\Metadata\Get;
 use ApiPlatform\Metadata\GetCollection;
+use ApiPlatform\Metadata\Patch;
 use ApiPlatform\Metadata\Post;
 use App\Repository\AcmeServerRepository;
 use Doctrine\DBAL\Types\Types;
@@ -27,6 +28,7 @@ use Symfony\Component\Validator\Constraints as Assert;
         new GetCollection(),
         new Get(),
         new Post(),
+        new Patch(),
         new Delete(),
     ],
     normalizationContext: ['groups' => ['acme_server:read']],
@@ -37,6 +39,9 @@ use Symfony\Component\Validator\Constraints as Assert;
 class AcmeServer
 {
     public const STATUS_DISABLE = 'disable';
+    public const STATUS_ENABLE = 'enable';
+
+    public const STATUSES = [self::STATUS_DISABLE, self::STATUS_ENABLE];
 
     #[ORM\Id]
     #[ORM\GeneratedValue(strategy: 'IDENTITY')]
@@ -61,6 +66,7 @@ class AcmeServer
 
     #[ORM\Column(type: Types::STRING, length: 10, options: ['default' => self::STATUS_DISABLE])]
     #[Assert\NotBlank]
+    #[Assert\Choice(choices: self::STATUSES)]
     #[Assert\Length(max: 10)]
     #[Groups(['acme_server:read', 'acme_server:write'])]
     private string $status = self::STATUS_DISABLE;

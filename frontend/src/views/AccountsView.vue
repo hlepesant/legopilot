@@ -12,6 +12,7 @@ const keyTypes = ref([])
 const servers = ref([])
 const usedById = ref({})
 const deletingId = ref(null)
+const downloadingId = ref(null)
 const search = ref('')
 const loading = ref(false)
 const error = ref('')
@@ -108,6 +109,28 @@ async function load() {
   }
 }
 
+async function download(account) {
+  if (account.id === null || account.status !== 'ready') return
+
+  downloadingId.value = account.id
+  error.value = ''
+  try {
+    const { blob, filename } = await api.acmeAccounts.download(account.id)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    downloadingId.value = null
+  }
+}
+
 async function remove(account) {
   if (usedById.value[account.id] !== false) return
   if (!window.confirm(`Delete ACME account "${account.email}"?`)) return
@@ -180,8 +203,17 @@ onMounted(load)
           <td class="muted">{{ formatDate(account.createdAt) }}</td>
           <td class="right">
             <button
+              v-if="account.status === 'ready' && account.id !== null"
+              class="btn btn-small"
+              :disabled="downloadingId === account.id || deletingId === account.id"
+              :title="`Download account.json and key for ${account.email}`"
+              @click="download(account)"
+            >
+              {{ downloadingId === account.id ? 'Downloading…' : 'Download' }}
+            </button>
+            <button
               class="btn btn-small btn-danger"
-              :disabled="account.id === null || usedById[account.id] !== false || deletingId === account.id"
+              :disabled="account.id === null || usedById[account.id] !== false || deletingId === account.id || downloadingId === account.id"
               :title="account.pendingInQueue ? 'Pending in queue — not yet in the database' : usedById[account.id] ? 'Used in a certificate request' : undefined"
               @click="remove(account)"
             >

@@ -12,9 +12,22 @@ const providers = ref([])
 const deletingId = ref(null)
 const loading = ref(false)
 const error = ref('')
+// null while unknown (still loading, or the status check failed)
+const encryptionKeyConfigured = ref(null)
 
 function providerFor(iri) {
   return providers.value.find((provider) => iri?.endsWith(`/providers/${provider.id}`))
+}
+
+async function loadEncryptionKeyStatus() {
+  // Best effort: a failed status check must not break the page, it only
+  // means no warning is shown (encryptionKeyConfigured stays null).
+  try {
+    encryptionKeyConfigured.value =
+      (await api.system.encryptionKeyStatus()).encryptionKeyConfigured ?? null
+  } catch {
+    encryptionKeyConfigured.value = null
+  }
 }
 
 async function load() {
@@ -29,6 +42,7 @@ async function load() {
     organization.value = organizationData
     organizationProviders.value = configurationList
     providers.value = providerList
+    await loadEncryptionKeyStatus()
   } catch (e) {
     error.value = e.message
   } finally {
@@ -65,7 +79,15 @@ onMounted(load)
       </p>
     </div>
     <div class="filters">
+      <button
+        v-if="loading || encryptionKeyConfigured === false"
+        type="button"
+        class="btn btn-primary"
+        disabled
+        :title="encryptionKeyConfigured === false ? 'Cannot associate a provider: APP_ENCRYPTION_KEY is not defined' : undefined"
+      >Associate a provider</button>
       <RouterLink
+        v-else
         class="btn btn-primary"
         :to="{ name: 'organization-provider-new', params: { id: route.params.id } }"
       >Associate a provider</RouterLink>
@@ -74,6 +96,13 @@ onMounted(load)
   </section>
 
   <p v-if="error" class="alert alert-error">{{ error }}</p>
+
+  <p v-if="encryptionKeyConfigured === false" class="alert alert-warning">
+    Warning: APP_ENCRYPTION_KEY is not defined. Secret provider parameter values cannot be
+    encrypted or decrypted, so configuring secret parameters for this organization's providers
+    will fail. Set APP_ENCRYPTION_KEY in the server environment (see .env.sample) and restart
+    the API.
+  </p>
 
   <div class="card card-wide">
     <table v-if="organizationProviders.length" class="table">

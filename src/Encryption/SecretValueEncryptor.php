@@ -26,6 +26,19 @@ final class SecretValueEncryptor
         $this->key = hash('sha256', $keyMaterial, true);
     }
 
+    /**
+     * Whether APP_ENCRYPTION_KEY is set to a non-empty value in the
+     * process environment, without resolving it through the container
+     * (which throws when the variable is absent) and without exposing
+     * the value itself.
+     */
+    public static function isConfigured(): bool
+    {
+        $value = $_SERVER['APP_ENCRYPTION_KEY'] ?? $_ENV['APP_ENCRYPTION_KEY'] ?? getenv('APP_ENCRYPTION_KEY');
+
+        return \is_string($value) && '' !== trim($value);
+    }
+
     public function encrypt(string $plaintext): string
     {
         $nonce = random_bytes(\SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);

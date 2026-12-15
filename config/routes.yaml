@@ -10,6 +10,11 @@
 controllers:
     resource: routing.controllers
 
+organizations_used:
+    path: /api/organizations/{id}/used
+    controller: App\Controller\OrganizationController::used
+    methods: [GET]
+
 acme_key_types_used:
     path: /api/acme_key_types/{id}/used
     controller: App\Controller\AcmeKeyTypeController::used
@@ -25,6 +30,11 @@ acme_accounts_used:
     controller: App\Controller\AcmeAccountController::used
     methods: [GET]
 
+acme_accounts_download:
+    path: /api/acme_accounts/{id}/download
+    controller: App\Controller\AcmeAccountController::download
+    methods: [GET]
+
 acme_accounts_pending:
     path: /api/pending_acme_accounts
     controller: App\Controller\AcmeAccountController::pending
@@ -33,4 +43,9 @@ acme_accounts_pending:
 providers_used:
     path: /api/providers/{id}/used
     controller: App\Controller\ProviderController::used
+    methods: [GET]
+
+encryption_key_status:
+    path: /api/encryption_key_status
+    controller: App\Controller\SystemController::encryptionKeyStatus
     methods: [GET]

@@ -3,8 +3,8 @@ FROM php:8.4-cli
 # pdo_pgsql for PostgreSQL, intl for Symfony/API Platform string handling,
 # amqp to publish messages to RabbitMQ.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libicu-dev libpq-dev librabbitmq-dev \
-    && docker-php-ext-install -j"$(nproc)" pdo_pgsql intl opcache \
+    && apt-get install -y --no-install-recommends libicu-dev libpq-dev librabbitmq-dev libzip-dev \
+    && docker-php-ext-install -j"$(nproc)" pdo_pgsql intl opcache zip \
     && pecl install amqp \
     && docker-php-ext-enable amqp \
     && rm -rf /var/lib/apt/lists/*

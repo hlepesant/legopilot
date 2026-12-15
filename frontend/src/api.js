@@ -64,6 +64,7 @@ export const api = {
     create: (data) => request('/organizations', { method: 'POST', body: JSON.stringify(data) }),
     update: (id, data) => request(`/organizations/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
     remove: (id) => request(`/organizations/${id}`, { method: 'DELETE' }),
+    used: (id) => request(`/organizations/${id}/used`),
   },
   users: {
     list: (params) => request(`/users${query(params)}`),
@@ -111,12 +112,43 @@ export const api = {
     create: (data) => request('/acme_accounts', { method: 'POST', body: JSON.stringify(data) }),
     remove: (id) => request(`/acme_accounts/${id}`, { method: 'DELETE' }),
     used: (id) => request(`/acme_accounts/${id}/used`),
+    // Binary (ZIP) response: cannot go through request(), which parses JSON.
+    download: async (id) => {
+      const token = authToken()
+      const response = await fetch(`${API_BASE}/acme_accounts/${id}/download`, {
+        headers: {
+          Accept: 'application/zip',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      })
+
+      if (!response.ok) {
+        if (response.status === 401) {
+          clearSession()
+          window.location.assign('/login')
+        }
+        throw new ApiError(response.status, await response.json().catch(() => null))
+      }
+
+      const disposition = response.headers.get('Content-Disposition') ?? ''
+      const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/)
+      const plain = disposition.match(/filename="([^"]+)"/)
+      const filename = encoded
+        ? decodeURIComponent(encoded[1])
+        : plain?.[1] ?? `acme-account-${id}.zip`
+
+      return { blob: await response.blob(), filename }
+    },
   },
   acmeServers: {
     list: (params) => request(`/acme_servers${query(params)}`),
     create: (data) => request('/acme_servers', { method: 'POST', body: JSON.stringify(data) }),
+    update: (id, data) => request(`/acme_servers/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
     remove: (id) => request(`/acme_servers/${id}`, { method: 'DELETE' }),
     used: (id) => request(`/acme_servers/${id}/used`),
+  },
+  system: {
+    encryptionKeyStatus: () => request('/encryption_key_status'),
   },
   acmeKeyTypes: {
     list: (params) => request(`/acme_key_types${query(params)}`),

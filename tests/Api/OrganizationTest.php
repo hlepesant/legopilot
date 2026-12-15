@@ -110,6 +110,112 @@ final class OrganizationTest extends ApiTestCase
         }
     }
 
+    public function testUsedReportsAssociatedUsersAccountsProvidersAndCertificates(): void
+    {
+        $organization = $this->createOrganization('Used Org '.bin2hex(random_bytes(4)));
+        $organizationId = $organization['id'];
+        $organizationIri = '/api/organizations/'.$organizationId;
+        $usedUri = '/api/organizations/'.$organizationId.'/used';
+
+        $userId = null;
+        $organizationProviderIri = null;
+        $accountId = null;
+        $certificateRequestIri = null;
+        $certificateIri = null;
+
+        try {
+            $response = $this->request('GET', $usedUri);
+            self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+            self::assertSame([
+                'used' => false,
+                'users' => false,
+                'accounts' => false,
+                'providers' => false,
+                'certificates' => false,
+            ], $this->json($response));
+
+            $username = 'used-'.bin2hex(random_bytes(4));
+            $response = $this->request('POST', '/api/users', [
+                'username' => $username,
+                'email' => $username.'@example.com',
+                'password' => 's3cret-pass',
+                'role' => 'member',
+                'organization' => $organizationIri,
+            ]);
+            self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
+            $userId = $this->json($response)['id'];
+
+            $usage = $this->json($this->request('GET', $usedUri));
+            self::assertTrue($usage['used']);
+            self::assertTrue($usage['users']);
+            self::assertFalse($usage['accounts']);
+            self::assertFalse($usage['providers']);
+            self::assertFalse($usage['certificates']);
+
+            $organizationProvider = $this->createOrganizationProvider($organizationIri, $this->providerIri());
+            $organizationProviderIri = '/api/organization_providers/'.$organizationProvider['id'];
+
+            $usage = $this->json($this->request('GET', $usedUri));
+            self::assertTrue($usage['used']);
+            self::assertTrue($usage['providers']);
+            self::assertFalse($usage['accounts']);
+            self::assertFalse($usage['certificates']);
+
+            $accountId = $this->persistAcmeAccount((int) $organizationId);
+
+            $usage = $this->json($this->request('GET', $usedUri));
+            self::assertTrue($usage['used']);
+            self::assertTrue($usage['accounts']);
+            self::assertFalse($usage['certificates']);
+
+            $response = $this->request('POST', '/api/certificate_requests', [
+                'organization' => $organizationIri,
+                'organizationProvider' => $organizationProviderIri,
+                'account' => '/api/acme_accounts/'.$accountId,
+                'domain' => 'used.example.com',
+                'sans' => [],
+            ]);
+            self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
+            $certificateRequestIri = '/api/certificate_requests/'.$this->json($response)['id'];
+
+            // A request alone is not a certificate yet.
+            $usage = $this->json($this->request('GET', $usedUri));
+            self::assertFalse($usage['certificates']);
+
+            $response = $this->request('POST', '/api/certificates', [
+                'certificateRequest' => $certificateRequestIri,
+            ]);
+            self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
+            $certificateIri = '/api/certificates/'.$this->json($response)['id'];
+
+            $usage = $this->json($this->request('GET', $usedUri));
+            self::assertSame([
+                'used' => true,
+                'users' => true,
+                'accounts' => true,
+                'providers' => true,
+                'certificates' => true,
+            ], $usage);
+        } finally {
+            if (null !== $certificateIri) {
+                $this->request('DELETE', $certificateIri);
+            }
+            if (null !== $certificateRequestIri) {
+                $this->request('DELETE', $certificateRequestIri);
+            }
+            if (null !== $accountId) {
+                $this->request('DELETE', '/api/acme_accounts/'.$accountId);
+            }
+            if (null !== $organizationProviderIri) {
+                $this->request('DELETE', $organizationProviderIri);
+            }
+            if (null !== $userId) {
+                $this->request('DELETE', '/api/users/'.$userId);
+            }
+            $this->request('DELETE', $organizationIri);
+        }
+    }
+
     public function testUnknownOrganizationReturns404(): void
     {
         self::assertSame(404, $this->request('GET', '/api/organizations/999999')->getStatusCode());
