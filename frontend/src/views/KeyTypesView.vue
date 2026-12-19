@@ -5,6 +5,7 @@ import { api } from '../api'
 
 const keyTypes = ref([])
 const usedById = ref({})
+const togglingId = ref(null)
 const deletingId = ref(null)
 const loading = ref(false)
 const error = ref('')
@@ -30,6 +31,20 @@ async function load() {
     error.value = e.message
   } finally {
     loading.value = false
+  }
+}
+
+async function toggleStatus(keyType) {
+  const nextStatus = keyType.status === 'enable' ? 'disable' : 'enable'
+  togglingId.value = keyType.id
+  error.value = ''
+  try {
+    const updated = await api.acmeKeyTypes.update(keyType.id, { status: nextStatus })
+    keyType.status = updated?.status ?? nextStatus
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    togglingId.value = null
   }
 }
 
@@ -69,16 +84,26 @@ onMounted(load)
       <thead>
         <tr>
           <th>Type</th>
+          <th>Status</th>
           <th class="right">Actions</th>
         </tr>
       </thead>
       <tbody>
         <tr v-for="keyType in keyTypes" :key="keyType.id">
           <td class="mono">{{ keyType.type }}</td>
+          <td><span class="badge" :class="keyType.status === 'enable' ? 'badge-valid' : ''">{{ keyType.status }}</span></td>
           <td class="right">
             <button
+              class="btn btn-small"
+              :disabled="togglingId === keyType.id || deletingId === keyType.id"
+              :title="keyType.status === 'enable' ? 'Disable this key type' : 'Enable this key type'"
+              @click="toggleStatus(keyType)"
+            >
+              {{ togglingId === keyType.id ? 'Switching…' : keyType.status === 'enable' ? 'Disable' : 'Enable' }}
+            </button>
+            <button
               class="btn btn-small btn-danger"
-              :disabled="usedById[keyType.id] !== false || deletingId === keyType.id"
+              :disabled="usedById[keyType.id] !== false || deletingId === keyType.id || togglingId === keyType.id"
               :title="usedById[keyType.id] ? 'Used in an ACME account' : undefined"
               @click="remove(keyType)"
             >

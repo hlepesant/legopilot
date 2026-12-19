@@ -76,8 +76,10 @@ services:
       timeout: 5s
       interval: 30s
   # Single Celery worker: task_queues + the SymfonyBridgeStep in
-  # celery/tasks.py subscribe the acme_accounts, acme_accounts_to_delete
-  # and messages queues, one Celery task per treatment type.
+  # celery/tasks.py subscribe the business queues (acme_accounts,
+  # acme_accounts_to_delete, acme_certificate_requests,
+  # acme_certificates_to_revoke, acme_certificates_to_renew), one
+  # Celery task per treatment type.
   celery:
     build: celery/.
     restart: unless-stopped
@@ -85,6 +87,13 @@ services:
       CELERY_BROKER_URL: amqp://lego:lego@rabbitmq:5672//
       CELERY_CONCURRENCY: 2
       DATABASE_URL: "postgresql://lego:lego@database:5432/lego"
+      # Same key as the PHP side (interpolated from the project .env):
+      # used by the worker to decrypt secret DNS provider parameters.
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:-}
+      # Public resolvers for lego DNS-01 propagation checks (the Docker
+      # embedded resolver negative-caches _acme-challenge NXDOMAINs).
+      # Override in the project .env, e.g. LEGO_DNS_RESOLVERS=9.9.9.9:53.
+      LEGO_DNS_RESOLVERS: ${LEGO_DNS_RESOLVERS:-1.1.1.1:53,8.8.8.8:53}
       LEGO_PATH: /app/.lego
     volumes:
       - lego_data:/app/.lego

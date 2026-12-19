@@ -17,6 +17,7 @@ use ApiPlatform\Metadata\Put;
 use App\Doctrine\TextArrayType;
 use App\Doctrine\TimestampTzImmutableType;
 use App\Repository\CertificateRequestRepository;
+use App\State\CertificateRequestDeleteProcessor;
 use App\State\CertificateRequestProcessor;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -37,7 +38,7 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
         new Post(processor: CertificateRequestProcessor::class),
         new Put(),
         new Patch(),
-        new Delete(),
+        new Delete(processor: CertificateRequestDeleteProcessor::class),
     ],
     normalizationContext: ['groups' => ['request:read']],
     denormalizationContext: ['groups' => ['request:write']],

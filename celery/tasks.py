@@ -12,6 +12,9 @@ RabbitMQ queue               Celery task
 ``acme_accounts``            ``tasks.register_acme_account``
 ``acme_accounts_to_delete``  ``tasks.delete_acme_account_files``
 ``acme_certificate_requests``  ``tasks.acme_certificate_requests``
+``acme_certificates_to_revoke``  ``tasks.revoke_certificate``
+``acme_certificates_to_renew``  ``tasks.renew_certificate``
+``acme_certificate_requests_to_delete``  ``tasks.delete_certificate_request``
 ===========================  ======================================
 
 Launch: ``celery -A tasks worker`` (single container, see the ``celery``
@@ -44,6 +47,22 @@ from account_registration import (
     discard_pending_copy,
     process_registration,
     validate_registration,
+)
+from certificate_creation import (
+    PermanentCertificateError,
+    TransientCertificateProcessingError,
+    process_certificate_request,
+    validate_certificate_request,
+)
+from certificate_request_deletion import (
+    process_deletion,
+    validate_deletion,
+)
+from certificate_revocation import (
+    PermanentRevocationError,
+    TransientRevocationError,
+    process_revocation,
+    validate_revocation,
 )
 
 app = Celery(
@@ -112,17 +131,86 @@ def delete_acme_account_files(self, request: dict[str, Any]) -> dict[str, Any]:
     return {"email": request.get("email"), "deleted": deleted}
 
 
-@app.task(name="tasks.acme_certificate_requests")
-def acme_certificate_requests(data):
-    print(f"Executing acme_certificate_requests: {data}", flush=True)
-    # Processing 2
-    return {"status": "processed"}
+@app.task(name="tasks.acme_certificate_requests", bind=True)
+def acme_certificate_requests(self, data: dict[str, Any]) -> dict[str, Any]:
+    """Create a certificate via lego for a persisted certificate request.
+
+    Permanent failures are returned as ``{"status": "rejected", ...}``
+    (unknown request — known requests are set to ``error`` by the
+    processing itself) without retry; transient failures (certificate
+    file missing after a successful lego run, database error) are
+    retried after the configured delay.
+    """
+    try:
+        return process_certificate_request(data)
+    except PermanentCertificateError as exc:
+        print(f"Certificate creation impossible, giving up: {exc}", flush=True)
+        return {"status": "rejected", "reason": str(exc)}
+    except (TransientCertificateProcessingError, psycopg.Error) as exc:
+        raise self.retry(
+            exc=exc, countdown=_retry_countdown(), max_retries=None
+        )
 
 
-def _validate_certificate_request(payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict):
-        raise ValueError(f"Unreadable certificate request: {payload!r}")
-    return payload
+@app.task(name="tasks.renew_certificate", bind=True)
+def renew_certificate(self, data: dict[str, Any]) -> dict[str, Any]:
+    """Renew the latest certificate of a request via lego run --renew-force.
+
+    Same processing as certificate creation, except that an existing
+    certificate does not short-circuit: a fresh certificate is appended
+    as a new row, and a failure restores the request to ``valid`` (the
+    previous certificate is kept). Permanent failures are returned as
+    ``{"status": "rejected", ...}`` without retry; transient failures
+    are retried after the configured delay.
+    """
+    try:
+        return process_certificate_request(data, renew=True)
+    except PermanentCertificateError as exc:
+        print(f"Certificate renewal impossible, giving up: {exc}", flush=True)
+        return {"status": "rejected", "reason": str(exc)}
+    except (TransientCertificateProcessingError, psycopg.Error) as exc:
+        raise self.retry(
+            exc=exc, countdown=_retry_countdown(), max_retries=None
+        )
+
+
+@app.task(name="tasks.delete_certificate_request", bind=True)
+def delete_certificate_request(self, data: dict[str, Any]) -> dict[str, Any]:
+    """Revoke the valid certificates of a request, then delete it.
+
+    Lego failures are returned by the processing as an ``error`` result
+    (nothing deleted, request status restored); transient failures
+    (database error) are retried after the configured delay — already
+    revoked certificates are skipped on the next run.
+    """
+    try:
+        return process_deletion(data)
+    except psycopg.Error as exc:
+        raise self.retry(
+            exc=exc, countdown=_retry_countdown(), max_retries=None
+        )
+
+
+@app.task(name="tasks.revoke_certificate", bind=True)
+def revoke_certificate(self, data: dict[str, Any]) -> dict[str, Any]:
+    """Revoke a certificate via lego, then mark it revoked in the database.
+
+    Permanent failures (unknown or non-valid certificate) are returned
+    as ``{"status": "rejected", ...}`` without retry; transient
+    failures (database error, restoring certificate files) are retried
+    after the configured delay. Lego failures after all attempts are
+    returned by the processing as an ``error`` result (status left
+    ``valid`` in the database).
+    """
+    try:
+        return process_revocation(data)
+    except PermanentRevocationError as exc:
+        print(f"Certificate revocation impossible, giving up: {exc}", flush=True)
+        return {"status": "rejected", "reason": str(exc)}
+    except (TransientRevocationError, psycopg.Error) as exc:
+        raise self.retry(
+            exc=exc, countdown=_retry_countdown(), max_retries=None
+        )
 
 
 class SymfonyBridgeStep(ConsumerStep):
@@ -170,6 +258,45 @@ class SymfonyBridgeStep(ConsumerStep):
                 accept=["json"],
                 prefetch_count=1,
             ),
+            Consumer(
+                channel,
+                queues=[Queue(
+                    "acme_certificates_to_revoke",
+                    Exchange("acme_certificates_to_revoke", type="fanout"),
+                    routing_key="",
+                    durable=True,
+                )],
+                on_message=self._on_revocation_message,
+                on_decode_error=self._on_decode_error,
+                accept=["json"],
+                prefetch_count=1,
+            ),
+            Consumer(
+                channel,
+                queues=[Queue(
+                    "acme_certificates_to_renew",
+                    Exchange("acme_certificates_to_renew", type="fanout"),
+                    routing_key="",
+                    durable=True,
+                )],
+                on_message=self._on_renewal_message,
+                on_decode_error=self._on_decode_error,
+                accept=["json"],
+                prefetch_count=1,
+            ),
+            Consumer(
+                channel,
+                queues=[Queue(
+                    "acme_certificate_requests_to_delete",
+                    Exchange("acme_certificate_requests_to_delete", type="fanout"),
+                    routing_key="",
+                    durable=True,
+                )],
+                on_message=self._on_deletion_message,
+                on_decode_error=self._on_decode_error,
+                accept=["json"],
+                prefetch_count=1,
+            ),
         ]
 
     def _on_registration_message(self, message) -> None:
@@ -187,7 +314,25 @@ class SymfonyBridgeStep(ConsumerStep):
     def _on_certificate_message(self, message) -> None:
         self._forward(
             "tasks.acme_certificate_requests", "acme_certificate_requests",
-            message, _validate_certificate_request,
+            message, validate_certificate_request,
+        )
+
+    def _on_revocation_message(self, message) -> None:
+        self._forward(
+            "tasks.revoke_certificate", "acme_certificates_to_revoke",
+            message, validate_revocation,
+        )
+
+    def _on_renewal_message(self, message) -> None:
+        self._forward(
+            "tasks.renew_certificate", "acme_certificates_to_renew",
+            message, validate_certificate_request,
+        )
+
+    def _on_deletion_message(self, message) -> None:
+        self._forward(
+            "tasks.delete_certificate_request", "acme_certificate_requests_to_delete",
+            message, validate_deletion,
         )
 
     @staticmethod

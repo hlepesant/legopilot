@@ -8,7 +8,17 @@ Ce répertoire contient le code Python du **worker Celery unique**
 - `account_registration.py` : logique d'enregistrement d'un compte ACME
   (lookup catalogue, commande lego, lecture JSON/clé, insertion) ;
 - `account_deletion.py` : suppression des fichiers lego d'un compte ;
-- `requirements.txt` : dépendances Python (`celery`, `psycopg[binary]`) ;
+- `certificate_creation.py` : création d'un certificat lego pour une
+  demande persistée (résolution compte/provider, déchiffrement des
+  paramètres DNS, commande `lego run`, insertion du certificat) ;
+- `certificate_revocation.py` : révocation d'un certificat lego
+  (commande `lego certificates revoke`, statut `revoked` en base) ;
+- `certificate_request_deletion.py` : révocation des certificats
+  valides d'une demande puis suppression de la demande et de ses
+  certificats ;
+- `requirements.txt` : dépendances Python (`celery`, `psycopg[binary]`,
+  `PyNaCl` pour déchiffrer les secrets, `cryptography` pour parser les
+  certificats) ;
 - `Dockerfile` : image `python:alpine` du service `celery` (binaire lego
   officiel épinglé 5.9.0 inclus), volume `lego_data` pour `/app/.lego`.
 
@@ -23,7 +33,10 @@ queue interne `celery`, puis acquitte le message brut :
 |---------------------------|-------------------------------------|------------|
 | `acme_accounts`           | `tasks.register_acme_account`       | Enregistrement lego + insertion en base |
 | `acme_accounts_to_delete` | `tasks.delete_acme_account_files`   | Suppression des fichiers lego du compte |
-| `acme_certificate_requests` | `tasks.acme_certificate_requests` | Demandes de certificats (placeholder) |
+| `acme_certificate_requests` | `tasks.acme_certificate_requests` | Création lego d'un certificat + insertion en base |
+| `acme_certificates_to_revoke` | `tasks.revoke_certificate`   | Révocation lego d'un certificat + statut `revoked` |
+| `acme_certificates_to_renew` | `tasks.renew_certificate`    | Renouvellement lego (`--renew-force`), nouvelle ligne certificat |
+| `acme_certificate_requests_to_delete` | `tasks.delete_certificate_request` | Révocation des certificats valides puis suppression de la demande |
 
 Un message brut invalide (JSON illisible, champs invalides) est rejeté sans
 réinjection ; si la publication de la tâche échoue, le message brut est
@@ -126,17 +139,161 @@ absent). Le dossier du compte est retiré s'il devient vide ; les fichiers
 absents sont tolérés (suppression idempotente). En cas d'erreur de
 suppression, la tâche est retentée après `LEGO_RETRY_DELAY_SECONDS`.
 
+## Création des certificats
+
+À la différence des comptes, la demande de certificat est **persistée en
+base** par Symfony (`acme_certificate_requests`, statut `pending`) avant
+la publication du message `CertificateRequestCreated` sur l'exchange
+fanout `acme_certificate_requests`. Le message n'est donc qu'une
+notification (`requestId`, domaine, SANs, type de clé…) : la tâche
+`tasks.acme_certificate_requests` (`certificate_creation.py`) relit la
+demande en base par `requestId`, avec jointures sur le compte ACME
+associé, son serveur et le provider DNS configuré pour l'organisation.
+
+La tâche :
+
+1. **Idempotence / états terminaux** : si un certificat existe déjà pour
+   la demande, la tâche réussit sans relancer lego (rejeu après perte
+   d'acquittement) et repasse la demande à `valid` si besoin ; une
+   demande déjà en `error` est terminale et n'est pas retraitée.
+2. **Gardes permanentes** : compte ACME non `ready`, TOS non acceptées,
+   type de clé ou domaine invalide, email/serveur/provider manquant →
+   la demande passe à `error`, aucun certificat n'est créé.
+3. **Paramètres DNS** : tous les paramètres du catalogue du provider sont
+   joints aux valeurs configurées pour l'organisation (ce qui détecte
+   aussi les paramètres requis jamais configurés). Les valeurs en clair sont
+   prises telles quelles ; les secrets sont déchiffrés depuis
+   `encrypted_value` (format libsodium secretbox du côté PHP : nonce de
+   24 octets + ciphertext, clé = SHA-256 de `APP_ENCRYPTION_KEY` —
+   déchiffrement PyNaCl). Un paramètre requis vide/absent est un échec
+   permanent (`error`) ; les optionnels vides sont ignorés. Les valeurs
+   ne sont transmises qu'en variables d'environnement du sous-processus
+   lego, jamais en ligne de commande ni dans les logs.
+4. **Création** : la demande passe à `processing`, puis la commande
+   suivante est exécutée (avec les valeurs résolues, sans shell) :
+
+   ```text
+   lego run --accept-tos --email <email du compte> --server <shortcode>
+       --dns <code du provider> --key-type <EC256|…> --path <LEGO_PATH>
+       --force-cert-domains --dns.resolvers <résolveurs>
+       -d <domaine> -d <san1> …
+   ```
+
+   `--dns.resolvers` vaut par défaut `1.1.1.1:53,8.8.8.8:53`
+   (`LEGO_DNS_RESOLVERS`) : dans Docker, le résolveur intégré
+   (`127.0.0.11`) met en cache négatif le `NXDOMAIN` de
+   `_acme-challenge` observé pendant la localisation de la zone, et les
+   contrôles de propagation DNS-01 contre ce résolveur échouent toujours
+   par timeout. `--force-cert-domains` garantit que si un certificat existe déjà sur
+   le disque pour le même nom avec d'autres domaines, le nouveau
+   certificat couvre exactement les domaines demandés (au lieu d'une
+   union), et qu'un rejeu de la tâche avec les mêmes domaines est un
+   succès sans réémission. Comme pour l'enregistrement de compte, la
+   commande est retentée jusqu'à `LEGO_MAX_ATTEMPTS` exécutions
+   (défaut 3), espacées de `LEGO_RETRY_DELAY_SECONDS` (défaut 20 s),
+   chaque tentative étant limitée par `LEGO_RUN_TIMEOUT_SECONDS`
+   (défaut 600 s, séparé du timeout des comptes car la propagation
+   DNS-01 prend souvent plusieurs minutes).
+5. **Lecture et insertion** : après un run réussi, le certificat est
+   cherché sous `<LEGO_PATH>/certificates/` (d'abord
+   `<premier domaine sanitisé>.crt` — `*` devient `_` pour les
+   wildcards — puis les autres `.crt`, correspondance exacte sur les
+   SANs), ses dates d'émission/expiration sont extraites du PEM
+   (bibliothèque `cryptography`), et la ligne `acme_certificates`
+   (`storage_path` = chemin du `.crt`) ainsi que le passage de la
+   demande à `valid` sont écrits en une seule transaction
+   (`ON CONFLICT DO NOTHING` sur le rejeu). Si le run réussit mais que
+   le fichier est introuvable/illisible, la tâche est retentée après
+   `LEGO_RETRY_DELAY_SECONDS` (sans nombre maximal) et la demande reste
+   `processing`.
+6. **Échec définitif** : si toutes les tentatives lego échouent, la
+   demande passe à `error` et aucun certificat n'est inséré ; la tâche
+   réussit (message acquitté).
+
+## Révocation des certificats
+
+Le bouton **Revoke** de la page de détail d'une demande appelle
+`POST /api/certificates/{id}/revoke`, qui publie
+`{"certificateId": ...}` sur la queue `acme_certificates_to_revoke`
+(202 Accepted ; 409 si le certificat n'est pas `valid`). La tâche
+`tasks.revoke_certificate` (`certificate_revocation.py`) :
+
+1. charge le certificat joint à sa demande, son compte ACME (email,
+   type de clé du compte) et son serveur — un certificat déjà
+   `revoked` est un succès immédiat (idempotent), un statut autre que
+   `valid` est rejeté ;
+2. restaure les fichiers `<nom>.crt`/`<nom>.key` depuis les colonnes
+   `crt_content`/`key_content` si lego les a archivés/absents
+   (clé écrite en `0600`) ;
+3. exécute, avec les mêmes tentatives que la création
+   (`LEGO_MAX_ATTEMPTS`, `LEGO_RETRY_DELAY_SECONDS`,
+   `LEGO_TIMEOUT_SECONDS`) :
+
+   ```text
+   lego certificates revoke --email <email du compte>
+       --server <shortcode> --key-type <type de clé du compte>
+       --path <LEGO_PATH> --cert.name <nom du certificat>
+   ```
+
+   Une réponse « already revoked » de la CA compte comme un succès ;
+4. seulement après le succès de lego, passe la ligne à `revoked`
+   (les contenus stockés sont conservés pour l'historique et les
+   téléchargements). Si toutes les tentatives échouent, le statut
+   reste `valid` et la tâche retourne un résultat `error`.
+
+## Renouvellement des certificats
+
+Le bouton **Renew** de la page de détail d'une demande appelle
+`POST /api/certificate_requests/{id}/renew` : 409 si un traitement est
+déjà en cours (`processing`, statut posé par l'endpoint) ou si la
+demande n'a encore aucun certificat, sinon publication de
+`{"requestId": ..., "requestedAt": ...}` sur la queue
+`acme_certificates_to_renew` (202 Accepted). La tâche
+`tasks.renew_certificate` réutilise le traitement de création en mode
+renouvellement :
+
+- `lego run … --renew-force --no-random-sleep` émet un nouveau
+  certificat même si l'existant n'est pas encore dû ;
+- le nouveau certificat est **ajouté** comme nouvelle ligne (l'ancien
+  et ses contenus stockés sont conservés) et la demande repasse à
+  `valid` ;
+- un rejeu du même message (certificat créé après `requestedAt`)
+  ne réémet pas ;
+- en cas d'échec, l'ancien certificat est conservé tel quel et la
+  demande est restaurée à `valid` (jamais `error` pour un
+  renouvellement).
+
+## Suppression des demandes de certificats
+
+Supprimer une demande qui possède encore des certificats `valid`
+(DELETE `/api/certificate_requests/{id}`) ne supprime rien
+immédiatement : PHP marque la demande `processing` et publie
+`{"requestId": ...}` sur la queue
+`acme_certificate_requests_to_delete`. La tâche
+`tasks.delete_certificate_request`
+(`certificate_request_deletion.py`) révoque d'abord chaque certificat
+encore valide chez la CA (même traitement que le bouton Revoke,
+fichiers restaurés depuis les contenus stockés), puis supprime en une
+transaction les lignes `acme_certificates` et la demande. Si une
+révocation échoue, la suppression est abandonnée (rien n'est supprimé,
+le statut d'origine est restauré) et peut être relancée. Une demande
+sans certificat valide est supprimée directement par PHP, comme
+avant.
+
 ## Variables d'environnement
 
 | Variable               | Défaut / valeur Docker                     | Rôle |
 |------------------------|--------------------------------------------|------|
 | `CELERY_BROKER_URL`    | `amqp://lego:lego@rabbitmq:5672//`          | Broker du worker et du bridge |
-| `DATABASE_URL`         | `postgresql://lego:lego@database:5432/lego`| Base de la tâche d'enregistrement |
+| `DATABASE_URL`         | `postgresql://lego:lego@database:5432/lego`| Base de la tâche d'enregistrement et des certificats |
+| `APP_ENCRYPTION_KEY`   | (interpolé depuis le `.env` du projet)     | Déchiffrement des secrets DNS des certificats (même valeur que PHP) |
 | `LEGO_BINARY`          | `lego`                                     | Binaire lego (installé dans l'image) |
-| `LEGO_TIMEOUT_SECONDS` | `120`                                      | Délai maximal par tentative lego |
+| `LEGO_TIMEOUT_SECONDS` | `120`                                      | Délai maximal par tentative lego (comptes uniquement) |
+| `LEGO_RUN_TIMEOUT_SECONDS` | `600`                                  | Délai maximal par tentative `lego run` (certificats) |
+| `LEGO_DNS_RESOLVERS`   | `1.1.1.1:53,8.8.8.8:53`                    | Résolveurs publics pour les contrôles de propagation DNS-01 (vide = résolveurs système) |
 | `LEGO_MAX_ATTEMPTS`    | `3`                                        | Nombre maximal d'exécutions lego |
 | `LEGO_RETRY_DELAY_SECONDS` | `20`                                   | Espacement des tentatives lego et des retentées de tâches |
-| `LEGO_PATH`            | `/app/.lego` (volume `lego_data`)          | Données lego (comptes, clés) |
+| `LEGO_PATH`            | `/app/.lego` (volume `lego_data`)          | Données lego (comptes, certificats, clés) |
 
 ## Lancement
 

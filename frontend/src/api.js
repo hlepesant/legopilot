@@ -99,15 +99,75 @@ export const api = {
     create: (data) => request('/certificates', { method: 'POST', body: JSON.stringify(data) }),
     update: (id, data) => request(`/certificates/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
     remove: (id) => request(`/certificates/${id}`, { method: 'DELETE' }),
+    // Queues the real revocation (`lego certificates revoke`) in the worker.
+    revoke: (id) => request(`/certificates/${id}/revoke`, { method: 'POST' }),
+    // ZIP archive of every stored file (crt / issuer-crt / key / json):
+    // binary response, cannot go through request(), which parses JSON.
+    downloadArchive: async (id) => {
+      const token = authToken()
+      const response = await fetch(`${API_BASE}/certificates/${id}/download-archive`, {
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      })
+
+      if (!response.ok) {
+        if (response.status === 401) {
+          clearSession()
+          window.location.assign('/login')
+        }
+        throw new ApiError(response.status, await response.json().catch(() => null))
+      }
+
+      const disposition = response.headers.get('Content-Disposition') ?? ''
+      const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/)
+      const plain = disposition.match(/filename=(?:"([^"]+)"|([^;]+))/)
+      const filename = encoded
+        ? decodeURIComponent(encoded[1])
+        : plain?.[1] ?? plain?.[2]?.trim() ?? `certificate-${id}.zip`
+
+      return { blob: await response.blob(), filename }
+    },
+    // Stored file content (crt / issuer-crt / key) from the database,
+    // for display in a popup: cannot go through request(), which parses JSON.
+    content: async (id, file) => {
+      const token = authToken()
+      const response = await fetch(`${API_BASE}/certificates/${id}/download/${file}`, {
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      })
+
+      if (!response.ok) {
+        if (response.status === 401) {
+          clearSession()
+          window.location.assign('/login')
+        }
+        throw new ApiError(response.status, await response.json().catch(() => null))
+      }
+
+      const disposition = response.headers.get('Content-Disposition') ?? ''
+      const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/)
+      const plain = disposition.match(/filename=(?:"([^"]+)"|([^;]+))/)
+      const filename = encoded
+        ? decodeURIComponent(encoded[1])
+        : plain?.[1] ?? plain?.[2]?.trim() ?? `certificate-${id}-${file}`
+
+      return { text: await response.text(), filename }
+    },
   },
   certificateRequests: {
     list: (params) => request(`/certificate_requests${query(params)}`),
+    get: (id) => request(`/certificate_requests/${id}`),
     create: (data) => request('/certificate_requests', { method: 'POST', body: JSON.stringify(data) }),
     update: (id, data) => request(`/certificate_requests/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
     remove: (id) => request(`/certificate_requests/${id}`, { method: 'DELETE' }),
+    // Queues the renewal (`lego run --renew-force`) in the worker.
+    renew: (id) => request(`/certificate_requests/${id}/renew`, { method: 'POST' }),
   },
   acmeAccounts: {
     list: (params) => request(`/acme_accounts${query(params)}`),
+    get: (id) => request(`/acme_accounts/${id}`),
     pendingInQueue: () => request('/pending_acme_accounts'),
     create: (data) => request('/acme_accounts', { method: 'POST', body: JSON.stringify(data) }),
     remove: (id) => request(`/acme_accounts/${id}`, { method: 'DELETE' }),
@@ -153,6 +213,7 @@ export const api = {
   acmeKeyTypes: {
     list: (params) => request(`/acme_key_types${query(params)}`),
     create: (data) => request('/acme_key_types', { method: 'POST', body: JSON.stringify(data) }),
+    update: (id, data) => request(`/acme_key_types/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
     remove: (id) => request(`/acme_key_types/${id}`, { method: 'DELETE' }),
     used: (id) => request(`/acme_key_types/${id}/used`),
   },

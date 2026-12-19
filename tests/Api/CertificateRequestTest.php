@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Tests\Api;
 
 use App\Entity\AcmeAccount;
+use App\Message\CertificateRenewalRequested;
 use App\Message\CertificateRequestCreated;
 
 final class CertificateRequestTest extends ApiTestCase
@@ -160,6 +161,92 @@ final class CertificateRequestTest extends ApiTestCase
             }
             $this->removeAccount($accountId);
             $this->request('DELETE', $organizationProviderIri);
+            $this->request('DELETE', $organizationIri);
+        }
+    }
+
+    public function testRenewQueuesRenewal(): void
+    {
+        [$organizationIri, $organizationProviderIri, $accountIri, $accountId] = $this->createContext();
+        [$otherOrganizationIri, $otherOrganizationProviderIri, $otherAccountIri, $otherAccountId] = $this->createContext();
+        $requestId = null;
+        $bareRequestId = null;
+        $certificateId = null;
+
+        try {
+            $response = $this->request('POST', '/api/certificate_requests', [
+                'organization' => $organizationIri,
+                'organizationProvider' => $organizationProviderIri,
+                'account' => $accountIri,
+                'domain' => 'renew.example.com',
+                'sans' => [],
+                'keyType' => 'ec256',
+            ]);
+            self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
+            $requestId = $this->json($response)['id'];
+
+            // A request without any certificate cannot be renewed.
+            $response = $this->request('POST', '/api/certificate_requests', [
+                'organization' => $otherOrganizationIri,
+                'organizationProvider' => $otherOrganizationProviderIri,
+                'account' => $otherAccountIri,
+                'domain' => 'bare-renew.example.com',
+                'sans' => [],
+                'keyType' => 'ec256',
+            ]);
+            self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
+            $bareRequestId = $this->json($response)['id'];
+            $response = $this->request('POST', '/api/certificate_requests/'.$bareRequestId.'/renew');
+            self::assertSame(409, $response->getStatusCode(), (string) $response->getContent());
+
+            $response = $this->request('POST', '/api/certificates', [
+                'certificateRequest' => '/api/certificate_requests/'.$requestId,
+                'status' => 'valid',
+            ]);
+            self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
+            $certificateId = $this->json($response)['id'];
+
+            // Drain the creation message published above.
+            $this->client->getContainer()->get('messenger.transport.async')->get();
+
+            $response = $this->request('POST', '/api/certificate_requests/'.$requestId.'/renew');
+            self::assertSame(202, $response->getStatusCode(), (string) $response->getContent());
+            $queued = $this->json($response);
+            self::assertSame('renewal-queued', $queued['status']);
+            self::assertSame($requestId, $queued['certificateRequestId']);
+
+            $transport = $this->client->getContainer()->get('messenger.transport.acme_certificates_to_renew');
+            $envelopes = $transport->get();
+            self::assertCount(1, $envelopes);
+            $message = $envelopes[0]->getMessage();
+            self::assertInstanceOf(CertificateRenewalRequested::class, $message);
+            self::assertSame($requestId, $message->requestId);
+            self::assertNotSame('', $message->requestedAt);
+
+            // The request is marked processing until the worker reports.
+            $response = $this->request('GET', '/api/certificate_requests/'.$requestId);
+            self::assertSame('processing', $this->json($response)['status']);
+
+            $response = $this->request('POST', '/api/certificate_requests/'.$requestId.'/renew');
+            self::assertSame(409, $response->getStatusCode(), (string) $response->getContent());
+
+            $response = $this->request('POST', '/api/certificate_requests/999999/renew');
+            self::assertSame(404, $response->getStatusCode());
+        } finally {
+            if (null !== $certificateId) {
+                $this->request('DELETE', '/api/certificates/'.$certificateId);
+            }
+            if (null !== $requestId) {
+                $this->request('DELETE', '/api/certificate_requests/'.$requestId);
+            }
+            if (null !== $bareRequestId) {
+                $this->request('DELETE', '/api/certificate_requests/'.$bareRequestId);
+            }
+            $this->removeAccount($otherAccountId);
+            $this->removeAccount($accountId);
+            $this->request('DELETE', $otherOrganizationProviderIri);
+            $this->request('DELETE', $organizationProviderIri);
+            $this->request('DELETE', $otherOrganizationIri);
             $this->request('DELETE', $organizationIri);
         }
     }

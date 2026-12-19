@@ -1,2 +1,4 @@
 celery
+cryptography>=43
+PyNaCl>=1.5
 psycopg[binary]>=3.1

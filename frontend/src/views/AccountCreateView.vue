@@ -37,7 +37,7 @@ onMounted(async () => {
     const [organizationList, serverList, keyTypeList] = await Promise.all([
       api.organizations.list(),
       api.acmeServers.list({ status: 'enable' }),
-      api.acmeKeyTypes.list(),
+      api.acmeKeyTypes.list({ status: 'enable' }),
     ])
     organizations.value = organizationList
     servers.value = serverList

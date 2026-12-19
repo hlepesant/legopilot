@@ -45,6 +45,35 @@ providers_used:
     controller: App\Controller\ProviderController::used
     methods: [GET]
 
+certificate_requests_renew:
+    path: /api/certificate_requests/{id}/renew
+    controller: App\Controller\CertificateRequestController::renew
+    methods: [POST]
+    requirements:
+        id: '\d+'
+
+certificates_revoke:
+    path: /api/certificates/{id}/revoke
+    controller: App\Controller\CertificateController::revoke
+    methods: [POST]
+    requirements:
+        id: '\d+'
+
+certificates_download_archive:
+    path: /api/certificates/{id}/download-archive
+    controller: App\Controller\CertificateController::downloadArchive
+    methods: [GET]
+    requirements:
+        id: '\d+'
+
+certificates_download:
+    path: /api/certificates/{id}/download/{file}
+    controller: App\Controller\CertificateController::download
+    methods: [GET]
+    requirements:
+        id: '\d+'
+        file: 'crt|issuer-crt|key'
+
 encryption_key_status:
     path: /api/encryption_key_status
     controller: App\Controller\SystemController::encryptionKeyStatus

@@ -9,8 +9,14 @@ WORKDIR /app
 
 # Official lego binary, pinned: the Alpine package (5.5.x) does not support
 # the MLDSA key types present in the acme_key_types catalogue.
+
+# wget -O /tmp/lego.tar.gz \
+#   "https://github.com/go-acme/lego/releases/download/v${LEGO_VERSION}/lego_v${LEGO_VERSION}_linux_${lego_arch}.tar.gz"; \
+
 ARG LEGO_VERSION=5.9.0
 ARG TARGETARCH
+RUN apk update && \
+    apk add curl
 RUN set -eu; \
     case "${TARGETARCH:-$(uname -m)}" in \
       amd64|x86_64) lego_arch=amd64 ;; \
@@ -18,8 +24,10 @@ RUN set -eu; \
       arm) lego_arch=armv7 ;; \
       *) echo "unsupported architecture: ${TARGETARCH:-$(uname -m)}" >&2; exit 1 ;; \
     esac; \
-    wget -O /tmp/lego.tar.gz \
+    curl -s -L -o /tmp/lego.tar.gz \
       "https://github.com/go-acme/lego/releases/download/v${LEGO_VERSION}/lego_v${LEGO_VERSION}_linux_${lego_arch}.tar.gz"; \
+    # wget -O /tmp/lego.tar.gz \
+    #   "https://github.com/go-acme/lego/releases/download/v${LEGO_VERSION}/lego_v${LEGO_VERSION}_linux_${lego_arch}.tar.gz"; \
     tar -xzf /tmp/lego.tar.gz -C /usr/local/bin lego; \
     rm -f /tmp/lego.tar.gz; \
     lego --version

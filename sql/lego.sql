@@ -88,8 +88,9 @@ CREATE INDEX IF NOT EXISTS organization_acme_provider_parameters_parameter_idx
 
 -- Types de clé EC / RSA / post-quantique supportés par les ACME.
 CREATE TABLE IF NOT EXISTS acme_key_types (
-  id   integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  type text NOT NULL UNIQUE
+  id     integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  type   text NOT NULL UNIQUE,
+  status varchar(10) NOT NULL DEFAULT 'disable'
 );
 
 INSERT INTO acme_key_types (type) VALUES
@@ -169,20 +170,26 @@ CREATE INDEX IF NOT EXISTS acme_certificate_requests_domain_idx ON acme_certific
 CREATE INDEX IF NOT EXISTS acme_certificate_requests_org_provider_idx ON acme_certificate_requests (organization_provider_id, organization_id);
 CREATE INDEX IF NOT EXISTS acme_certificate_requests_account_id_idx ON acme_certificate_requests (account_id);
 
--- Un certificat par demande.
+-- Un certificat obtenu pour une demande. Plusieurs lignes possibles par
+-- demande : chaque renouvellement ajoute une ligne (historique).
 CREATE TABLE IF NOT EXISTS acme_certificates (
   id                      integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  certificate_request_id  integer     NOT NULL UNIQUE REFERENCES acme_certificate_requests (id) ON DELETE CASCADE,
+  certificate_request_id  integer     NOT NULL REFERENCES acme_certificate_requests (id) ON DELETE CASCADE,
   status                  text        NOT NULL DEFAULT 'valid'
                           CHECK (status IN ('valid', 'expired', 'revoked')),
-  storage_path            text,       -- emplacement du certificat et de sa clé, pas la clé elle-même
+  storage_path            text,       -- emplacement du certificat et de sa clé
   issued_at               timestamptz,
   expires_at              timestamptz,
+  crt_content             text,       -- contenu du fichier .crt produit par lego run (chaîne complète)
+  issuer_crt_content      text,       -- contenu du fichier .issuer.crt
+  key_content             text,       -- contenu du fichier .key (clé privée, sensible : jamais exposée par l'API)
+  json_content            json,       -- contenu du fichier .json (ressource certificat lego)
   created_at              timestamptz NOT NULL DEFAULT now(),
   updated_at              timestamptz NOT NULL DEFAULT now(),
   CHECK (expires_at IS NULL OR issued_at IS NULL OR expires_at > issued_at)
 );
 CREATE INDEX IF NOT EXISTS acme_certificates_expires_at_idx ON acme_certificates (expires_at) WHERE status = 'valid';
+CREATE INDEX IF NOT EXISTS acme_certificates_certificate_request_id_idx ON acme_certificates (certificate_request_id);
 
 -- ---------------------------------------------------------------------------
 -- Données initiales (références par nom, pas par id)

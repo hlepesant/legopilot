@@ -3,6 +3,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../api'
 
+// Key types accepted by a certificate request (lowercase values of
+// acme_certificate_requests.key_type); the dropdown additionally only
+// proposes the ones enabled in the acme_key_types catalog.
 const KEY_TYPES = ['ec256', 'ec384', 'rsa2048', 'rsa3072', 'rsa4096', 'rsa8192']
 
 const route = useRoute()
@@ -12,13 +15,15 @@ const organizations = ref([])
 const providers = ref([])
 const organizationProviders = ref([])
 const accounts = ref([])
+const servers = ref([])
+const enabledKeyTypes = ref([])
 const form = reactive({
   organization: `/api/organizations/${route.params.id}`,
   organizationProvider: '',
   account: '',
   domain: '',
   sans: '',
-  keyType: 'ec256',
+  keyType: '',
   status: 'pending',
 })
 const violations = ref({})
@@ -28,6 +33,10 @@ const newProvider = ref('')
 
 const organizationProviderOptions = computed(() =>
   organizationProviders.value.filter((configuration) => configuration.organization === form.organization),
+)
+
+const keyTypeOptions = computed(() =>
+  KEY_TYPES.filter((keyType) => enabledKeyTypes.value.includes(keyType)),
 )
 
 const organizationName = computed(() => {
@@ -47,6 +56,16 @@ function providerName(configurationIri) {
   return provider ? provider.name : configuration.provider
 }
 
+function serverCode(iri) {
+  const server = servers.value.find((s) => iri?.endsWith(`/acme_servers/${s.id}`))
+  return server ? server.shortcode : null
+}
+
+function accountLabel(account) {
+  const code = serverCode(account.server)
+  return code ? `${account.email} (${code})` : account.email
+}
+
 function handleError(e) {
   if (e instanceof ApiError) {
     violations.value = Object.fromEntries(e.violations.map((v) => [v.propertyPath, v.message]))
@@ -58,16 +77,23 @@ function handleError(e) {
 
 onMounted(async () => {
   try {
-    const [organizationList, providerList, organizationProviderList, accountList] = await Promise.all([
+    const [organizationList, providerList, organizationProviderList, accountList, serverList, keyTypeList] = await Promise.all([
       api.organizations.list(),
       api.providers.list(),
       api.organizationProviders.list(),
       api.acmeAccounts.list({ organization: form.organization }),
+      api.acmeServers.list(),
+      api.acmeKeyTypes.list({ status: 'enable' }),
     ])
     organizations.value = organizationList
     providers.value = providerList
     organizationProviders.value = organizationProviderList
     accounts.value = accountList
+    servers.value = serverList
+    enabledKeyTypes.value = keyTypeList.map((keyType) => keyType.type.toLowerCase())
+    if (!keyTypeOptions.value.includes(form.keyType)) {
+      form.keyType = keyTypeOptions.value.includes('ec256') ? 'ec256' : (keyTypeOptions.value[0] ?? '')
+    }
   } catch (e) {
     error.value = e.message
   }
@@ -171,7 +197,7 @@ async function submit() {
         <select id="request-account" v-model="form.account" required>
           <option value="" disabled>Select an ACME account…</option>
           <option v-for="account in accounts" :key="account.id" :value="`/api/acme_accounts/${account.id}`">
-            {{ account.email }}
+            {{ accountLabel(account) }}
           </option>
         </select>
         <p v-if="!accounts.length" class="muted">No ACME account for this organization.</p>
@@ -190,14 +216,16 @@ async function submit() {
       </div>
       <div class="field">
         <label for="request-key-type">Key type</label>
-        <select id="request-key-type" v-model="form.keyType">
-          <option v-for="keyType in KEY_TYPES" :key="keyType" :value="keyType">{{ keyType }}</option>
+        <select id="request-key-type" v-model="form.keyType" required>
+          <option value="" disabled>Select a key type…</option>
+          <option v-for="keyType in keyTypeOptions" :key="keyType" :value="keyType">{{ keyType }}</option>
         </select>
+        <p v-if="!keyTypeOptions.length" class="muted">No key type enabled.</p>
         <p v-if="violations.keyType" class="field-error">{{ violations.keyType }}</p>
       </div>
     </div>
     <div class="actions">
-      <button type="submit" class="btn btn-primary" :disabled="saving || !form.organization || !form.account">
+      <button type="submit" class="btn btn-primary" :disabled="saving || !form.organization || !form.account || !form.keyType">
         {{ saving ? 'Creating…' : 'Create request' }}
       </button>
       <RouterLink class="btn" :to="backLocation">Cancel</RouterLink>

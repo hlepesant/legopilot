@@ -4,6 +4,7 @@ import AccountCreateView from './views/AccountCreateView.vue'
 import AccountsView from './views/AccountsView.vue'
 import AdministrationView from './views/AdministrationView.vue'
 import CertificateRequestCreateView from './views/CertificateRequestCreateView.vue'
+import CertificateRequestShowView from './views/CertificateRequestShowView.vue'
 import CertificateRequestsView from './views/CertificateRequestsView.vue'
 import KeyTypeCreateView from './views/KeyTypeCreateView.vue'
 import KeyTypesView from './views/KeyTypesView.vue'
@@ -87,6 +88,11 @@ const router = createRouter({
       path: '/organizations/:id/certificate_request/new',
       name: 'organization-certificate-request-new',
       component: CertificateRequestCreateView,
+    },
+    {
+      path: '/organizations/:id/certificate_request/:requestId/show',
+      name: 'organization-certificate-request-show',
+      component: CertificateRequestShowView,
     },
     { path: '/accounts', name: 'acme-accounts', component: AccountsView },
     { path: '/accounts/new', name: 'acme-accounts-new', component: AccountCreateView },

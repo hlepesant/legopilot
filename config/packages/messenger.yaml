@@ -40,10 +40,53 @@ framework:
                     delay: 1000
                     multiplier: 2
 
+            # Dedicated queue for the Python worker revoking certificates via lego.
+            acme_certificates_to_revoke:
+                dsn: '%env(MESSENGER_TRANSPORT_DSN)%'
+                options:
+                    exchange:
+                        name: 'acme_certificates_to_revoke'
+                    queues:
+                        acme_certificates_to_revoke: ~
+                retry_strategy:
+                    max_retries: 3
+                    delay: 1000
+                    multiplier: 2
+
+            # Dedicated queue for the Python worker renewing certificates via lego.
+            acme_certificates_to_renew:
+                dsn: '%env(MESSENGER_TRANSPORT_DSN)%'
+                options:
+                    exchange:
+                        name: 'acme_certificates_to_renew'
+                    queues:
+                        acme_certificates_to_renew: ~
+                retry_strategy:
+                    max_retries: 3
+                    delay: 1000
+                    multiplier: 2
+
+            # Dedicated queue for the Python worker deleting certificate
+            # requests (revoking their valid certificates first).
+            acme_certificate_requests_to_delete:
+                dsn: '%env(MESSENGER_TRANSPORT_DSN)%'
+                options:
+                    exchange:
+                        name: 'acme_certificate_requests_to_delete'
+                    queues:
+                        acme_certificate_requests_to_delete: ~
+                retry_strategy:
+                    max_retries: 3
+                    delay: 1000
+                    multiplier: 2
+
         routing:
             App\Message\CertificateRequestCreated: async
             App\Message\AcmeAccountRegistrationRequested: acme_accounts
             App\Message\AcmeAccountToDelete: acme_accounts_to_delete
+            App\Message\CertificateRevocationRequested: acme_certificates_to_revoke
+            App\Message\CertificateRenewalRequested: acme_certificates_to_renew
+            App\Message\CertificateRequestDeletionRequested: acme_certificate_requests_to_delete
 
         # JSON payloads in the broker (the default is PHP serialization).
         serializer:
@@ -59,3 +102,6 @@ when@test:
                 async: 'in-memory://'
                 acme_accounts: 'in-memory://'
                 acme_accounts_to_delete: 'in-memory://'
+                acme_certificates_to_revoke: 'in-memory://'
+                acme_certificates_to_renew: 'in-memory://'
+                acme_certificate_requests_to_delete: 'in-memory://'

@@ -120,6 +120,13 @@ function requestLabel(request) {
   return `${request.domain} (${organizationName(request.organization)})`
 }
 
+function showLocation(request) {
+  return {
+    name: 'organization-certificate-request-show',
+    params: { id: request.organization?.split('/').pop(), requestId: request.id },
+  }
+}
+
 function toDateTimeLocal(value) {
   if (!value) return ''
   const date = new Date(value)
@@ -239,7 +246,7 @@ async function submitRequest() {
 }
 
 async function removeRequest(request) {
-  if (!window.confirm(`Delete request "${request.domain}" and its certificate?`)) return
+  if (!window.confirm(`Delete request "${request.domain}" and its certificates? Valid certificates will be revoked first.`)) return
 
   error.value = ''
   try {
@@ -334,6 +341,9 @@ onMounted(async () => {
       <p class="muted">{{ certificates.length }} certificate(s) for {{ requests.length }} request(s)</p>
     </div>
     <div class="filters">
+      <button class="btn" type="button" :disabled="loading" title="Refresh" aria-label="Refresh" @click="load">
+        <span class="refresh-icon" :class="{ spinning: loading }" aria-hidden="true">↻</span>
+      </button>
       <RouterLink
         v-if="route.params.id"
         class="btn btn-primary"
@@ -483,7 +493,12 @@ onMounted(async () => {
           <td><span class="badge" :class="`badge-${request.status}`">{{ request.status }}</span></td>
           <td class="muted">{{ formatDate(request.createdAt) }}</td>
           <td class="right">
-            <button class="btn btn-small" @click="editRequest(request)">Edit</button>
+            <RouterLink
+              v-if="route.params.id"
+              class="btn btn-small"
+              :to="showLocation(request)"
+            >Show</RouterLink>
+            <button v-else class="btn btn-small" @click="editRequest(request)">Edit</button>
             <button class="btn btn-small btn-danger" @click="removeRequest(request)">Delete</button>
           </td>
         </tr>
