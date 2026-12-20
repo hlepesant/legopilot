@@ -1,0 +1,108 @@
+# developer — a coding agent: reads and changes the project, runs commands.
+#
+# Written by `mm init`. Every value says why it has that value; change
+# them as you watch the agent work:
+# https://rickub.com/bots-garden/mini-me/blob/main/guides/agent-settings-for-small-models.md
+#
+#   model family: qwen
+#   usage:        developer
+#   machine:      small — a laptop, models up to about 8B
+#   model facts:  read from llamacpp: native window 256000 tokens; reasoning switch enable_thinking (default off)
+#
+# Where the numbers come from (the tag before their comment):
+#   [card]     from the model card or the GGUF, not measured — re-read the new card
+#   [guide]    the settings guide's row for this machine
+#   [rule]     a rule of thumb, not specific to this model
+#
+#   mm -config <this file>          or   mm -tui <this file>
+
+provider: llamacpp
+# The model. Chosen for it (family qwen): sampling (temperature, top_p, top_k,
+# max_tokens) and sampling.chat_template_kwargs (enable_thinking). Change the
+# model and redo them together — running mm init again is the quick way.
+model: "unsloth/Qwen3.5-2B-GGUF"
+# No baseUrl: llamacpp's defaults apply. For the record:
+# baseUrl: "http://127.0.0.1:9931/v1"
+#   (llamacpp also tries http://127.0.0.1:8080/v1 on this machine when baseUrl does not answer)
+# fallback: "http://host.docker.internal:9931/v1"   # tried when baseUrl does not answer
+# Nothing answers at this address: mm starts llama-server (router mode, this
+# model, downloaded on first use) and stops it with the last mm session using
+# it. A server you started yourself is never stopped. false: start it yourself.
+llamacpp:
+  autoStart: true
+
+# 0 = mm asks the server for the window it serves (the model's native window
+# is 256000 tokens; the server may serve less)
+contextWindow: 0
+# your answer: tools run without asking
+yolo: false
+# usage developer
+bashTool: true
+editTools: true
+planTool: true
+askUserTool: true
+# unload the model from the server's memory when mm exits; false keeps it
+# loaded (faster next start, or another tool uses it)
+unloadOnExit: true
+# no skills: add a skills/ folder and set skillsDir to use some (see
+# https://rickub.com/bots-garden/mini-me/blob/main/docs/en/how-to/add-a-skill.md)
+skillsDir: no-skills
+# usage developer
+maxTurns: 40
+# [guide] settings guide, row "Small model (≤ 8B), short tasks"
+maxOutput: 8000
+firstTokenTimeout: 3m
+# [guide] aligned on bashTimeout, as the settings guide says when bash is on
+# (section 3)
+watchdogTimeout: 30s
+# [guide] settings guide, row "Small model (≤ 8B), short tasks"
+bashTimeout: 30s
+
+sampling:
+  # [card] family qwen: Qwen model cards (thinking 0.6 / 0.95 / 20,
+  # non-thinking 0.7 / 0.8 / 20); precise 0.0 measured with Qwen3.5 4B,
+  # thinking off (demos/docs-search, memory-search, plans)
+  temperature: 0.6
+  top_p: 0.95
+  top_k: 20
+  # [rule] reasoning on: room for the thoughts plus a whole tool call
+  max_tokens: 16384
+  # one tool call per reply: small models run a check before the change it
+  # checks has landed otherwise
+  parallel_tool_calls: false
+  chat_template_kwargs:
+    # reasoning on: code and multi-step work; the template's default is off
+    # (read from the chat template)
+    enable_thinking: true
+
+context:
+  # compress the history before the window is full (settings guide, every row)
+  enabled: true
+  # mm's default: 75 % of the window the server serves, a quarter left for the
+  # next question and its tool outputs
+  threshold: 75
+
+agentsMd:
+  # An AGENTS.md in the project directory is added to the system prompt.
+  enabled: true
+
+acp:
+  name: developer
+  title: "Developer (developer)"
+
+# Variables: {{date}}, {{cwd}}, {{env.NAME}}, {{variables.NAME}} (a variables: section), any key of this file ({{acp.name}}) — replaced when a conversation starts.
+system: |
+  Your name is developer.
+  You are a coding agent working in a terminal, in the user's project.
+  You have a bash tool, file tools (read_file, write_file, edit_file) and a
+  plan tool.
+  Read before you change: look at the files and run the commands that tell
+  you how the project works. Make the smallest change that does the job,
+  then run the tests or the build to check it.
+  Never state the output of a command you did not run in this answer.
+  When a task has several steps, make a plan and update it as you go.
+
+# Next: skills      https://rickub.com/bots-garden/mini-me/blob/main/docs/en/how-to/add-a-skill.md
+#       MCP servers https://rickub.com/bots-garden/mini-me/blob/main/docs/en/tutorials/mcp-getting-started.md
+#       hooks       https://rickub.com/bots-garden/mini-me/blob/main/docs/en/how-to/guard-the-agent-with-hooks.md
+#       sessions    https://rickub.com/bots-garden/mini-me/blob/main/docs/en/how-to/keep-sessions.md

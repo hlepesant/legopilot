@@ -36,6 +36,8 @@ final readonly class AcmeAccountRegistrationResponse
         public string $status,
         #[Groups(['acme_account:read'])]
         public string $createdAt,
+        #[Groups(['acme_account:read'])]
+        public ?string $updatedAt,
     ) {
     }
 
@@ -58,6 +60,7 @@ final readonly class AcmeAccountRegistrationResponse
             acceptTos: $account->isAcceptTos(),
             status: $account->getStatus(),
             createdAt: $account->getCreatedAt()->format(\DATE_ATOM),
+            updatedAt: $account->getUpdatedAt()?->format(\DATE_ATOM),
         );
     }
 }

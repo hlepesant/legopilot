@@ -27,14 +27,27 @@ framework:
                     delay: 1000
                     multiplier: 2
 
-            # Dedicated queue for the Python process deleting lego account files.
-            acme_accounts_to_delete:
+            # Dedicated queue for the Python worker unregistering lego accounts.
+            acme_accounts_to_unregister:
                 dsn: '%env(MESSENGER_TRANSPORT_DSN)%'
                 options:
                     exchange:
-                        name: 'acme_accounts_to_delete'
+                        name: 'acme_accounts_to_unregister'
                     queues:
-                        acme_accounts_to_delete: ~
+                        acme_accounts_to_unregister: ~
+                retry_strategy:
+                    max_retries: 3
+                    delay: 1000
+                    multiplier: 2
+
+            # Dedicated queue for the Python worker rolling over lego account keys.
+            acme_accounts_to_rollover:
+                dsn: '%env(MESSENGER_TRANSPORT_DSN)%'
+                options:
+                    exchange:
+                        name: 'acme_accounts_to_rollover'
+                    queues:
+                        acme_accounts_to_rollover: ~
                 retry_strategy:
                     max_retries: 3
                     delay: 1000
@@ -83,7 +96,8 @@ framework:
         routing:
             App\Message\CertificateRequestCreated: async
             App\Message\AcmeAccountRegistrationRequested: acme_accounts
-            App\Message\AcmeAccountToDelete: acme_accounts_to_delete
+            App\Message\AcmeAccountUnregistrationRequested: acme_accounts_to_unregister
+            App\Message\AcmeAccountKeyRolloverRequested: acme_accounts_to_rollover
             App\Message\CertificateRevocationRequested: acme_certificates_to_revoke
             App\Message\CertificateRenewalRequested: acme_certificates_to_renew
             App\Message\CertificateRequestDeletionRequested: acme_certificate_requests_to_delete
@@ -101,7 +115,8 @@ when@test:
             transports:
                 async: 'in-memory://'
                 acme_accounts: 'in-memory://'
-                acme_accounts_to_delete: 'in-memory://'
+                acme_accounts_to_unregister: 'in-memory://'
+                acme_accounts_to_rollover: 'in-memory://'
                 acme_certificates_to_revoke: 'in-memory://'
                 acme_certificates_to_renew: 'in-memory://'
                 acme_certificate_requests_to_delete: 'in-memory://'

@@ -7,7 +7,10 @@ Ce répertoire contient le code Python du **worker Celery unique**
   et le consumer-step qui convertit les messages bruts Symfony en tâches ;
 - `account_registration.py` : logique d'enregistrement d'un compte ACME
   (lookup catalogue, commande lego, lecture JSON/clé, insertion) ;
-- `account_deletion.py` : suppression des fichiers lego d'un compte ;
+- `account_unregistration.py` : désinscription d'un compte ACME lego
+  (`lego accounts unregister`, suppression de la ligne en cas de succès) ;
+- `account_key_rollover.py` : changement de clé privée d'un compte
+  (`lego accounts keyrollover`, nouvelle clé stockée en base) ;
 - `certificate_creation.py` : création d'un certificat lego pour une
   demande persistée (résolution compte/provider, déchiffrement des
   paramètres DNS, commande `lego run`, insertion du certificat) ;
@@ -32,7 +35,8 @@ queue interne `celery`, puis acquitte le message brut :
 | Queue RabbitMQ            | Tâche Celery                        | Traitement |
 |---------------------------|-------------------------------------|------------|
 | `acme_accounts`           | `tasks.register_acme_account`       | Enregistrement lego + insertion en base |
-| `acme_accounts_to_delete` | `tasks.delete_acme_account_files`   | Suppression des fichiers lego du compte |
+| `acme_accounts_to_unregister` | `tasks.unregister_acme_account` | Désinscription lego du compte + suppression en base |
+| `acme_accounts_to_rollover` | `tasks.rollover_acme_account_key` | Changement de clé privée du compte + stockage en base |
 | `acme_certificate_requests` | `tasks.acme_certificate_requests` | Création lego d'un certificat + insertion en base |
 | `acme_certificates_to_revoke` | `tasks.revoke_certificate`   | Révocation lego d'un certificat + statut `revoked` |
 | `acme_certificates_to_renew` | `tasks.renew_certificate`    | Renouvellement lego (`--renew-force`), nouvelle ligne certificat |
@@ -121,23 +125,34 @@ l'insertion) et l'acquittement de la tâche, elle sera retentée —
 l'enregistrement et l'insertion peuvent alors créer une seconde ligne
 identique (aucune contrainte d'unicité ne l'empêche).
 
-## Suppression des fichiers d'un compte
+## Désinscription des comptes ACME
 
-Le conteneur PHP n'a pas accès au stockage lego : la suppression d'un
+Le conteneur PHP ne peut pas exécuter lego : la suppression d'un
 compte depuis la page des comptes (`DELETE /api/acme_accounts/{id}`)
-publie donc d'abord un message `{"accountId": ..., "email": ...,
-"serverId": ..., "directoryApi": ...}` dans la queue
-`acme_accounts_to_delete`, puis supprime la ligne en base. La tâche
-`tasks.delete_acme_account_files` (`account_deletion.py`) supprime alors
-les fichiers du compte sous `<LEGO_PATH>/accounts/` :
+publie donc un message `{"accountId": ...}` dans la queue
+`acme_accounts_to_unregister` **sans supprimer la ligne** (409 si le
+compte est utilisé par une demande de certificat). La tâche
+`tasks.unregister_acme_account` (`account_unregistration.py`, binaire
+lego >= 5.10) charge le compte en base puis exécute :
 
-- `<directory_api>/<email>/account.json`
-- `<directory_api>/<email>/<email>.key`
+```text
+lego accounts unregister --account-id <email> --email <email>
+    --server <directory_url ou shortcode>
+    --key-type <type de clé du compte> --path <LEGO_PATH>
+```
 
-(avec repli sur la recherche `<hôte>/<email>/...` si `directory_api` est
-absent). Le dossier du compte est retiré s'il devient vide ; les fichiers
-absents sont tolérés (suppression idempotente). En cas d'erreur de
-suppression, la tâche est retentée après `LEGO_RETRY_DELAY_SECONDS`.
+en répondant `y` au prompt interactif de confirmation sur stdin.
+Lego désactive le compte chez la CA et archive ses fichiers dans
+`<LEGO_PATH>/archives/accounts/`. La commande est retentée jusqu'à
+`LEGO_MAX_ATTEMPTS` fois (défaut 3, espacées de
+`LEGO_RETRY_DELAY_SECONDS`) :
+
+- **succès** (ou compte déjà désactivé signalé par la CA) : la ligne
+  `acme_accounts` est supprimée ;
+- **échec** : la ligne est conservée avec le statut `error`, et la
+  suppression peut être relancée depuis la page des comptes.
+
+Un compte déjà absent de la base est un succès immédiat (idempotent).
 
 ## Création des certificats
 
@@ -280,6 +295,30 @@ le statut d'origine est restauré) et peut être relancée. Une demande
 sans certificat valide est supprimée directement par PHP, comme
 avant.
 
+## Changement de clé d'un compte (rollover)
+
+Le bouton **Rollover key** de la page des comptes (confirmation
+préalable) appelle `POST /api/acme_accounts/{id}/rollover-key`
+(409 si le compte n'est pas `ready`) : PHP publie
+`{"accountId": ...}` sur la queue `acme_accounts_to_rollover` et passe
+le compte à `pending`. La tâche `tasks.rollover_acme_account_key`
+(`account_key_rollover.py`) restaure au besoin les fichiers du compte
+depuis les contenus stockés en base, répond `y` au prompt de lego et
+exécute, avec les mêmes tentatives que l'enregistrement :
+
+```text
+lego accounts keyrollover --account-id <email> --email <email>
+    --server <directory_url ou shortcode>
+    --key-type <type de clé actuel du compte> --path <LEGO_PATH>
+```
+
+Le nouveau type de clé est donc **celui du compte** (pas de choix dans
+l'UI). En cas de succès, la nouvelle clé lue sur le disque est stockée
+dans `account_key`/`account_json`, `updated_at` est renseigné à
+l'horodatage du rollover et le statut repasse à `ready` ; en
+cas d'échec après toutes les tentatives, le statut passe à `error`
+(comme la désinscription) et l'ancienne clé stockée est conservée.
+
 ## Variables d'environnement
 
 | Variable               | Défaut / valeur Docker                     | Rôle |
@@ -306,8 +345,8 @@ docker compose up -d celery
 ```
 
 Le worker s'abonne à la queue interne `celery` (tâches converties) et,
-via le consumer-step, aux queues `acme_accounts`,
-`acme_accounts_to_delete` et `acme_certificate_requests`. Les logs du conteneur
+via le consumer-step, aux queues métier (`acme_accounts`,
+`acme_accounts_to_unregister`, `acme_certificate_requests`, …). Les logs du conteneur
 (`docker compose logs -f celery`) montrent la conversion des messages
 bruts en tâches et l'exécution de celles-ci.
 

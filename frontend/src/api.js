@@ -171,6 +171,8 @@ export const api = {
     pendingInQueue: () => request('/pending_acme_accounts'),
     create: (data) => request('/acme_accounts', { method: 'POST', body: JSON.stringify(data) }),
     remove: (id) => request(`/acme_accounts/${id}`, { method: 'DELETE' }),
+    // Queues a `lego accounts keyrollover` in the worker (same key type).
+    rolloverKey: (id) => request(`/acme_accounts/${id}/rollover-key`, { method: 'POST' }),
     used: (id) => request(`/acme_accounts/${id}/used`),
     // Binary (ZIP) response: cannot go through request(), which parses JSON.
     download: async (id) => {

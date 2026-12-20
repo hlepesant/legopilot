@@ -11,7 +11,8 @@ use App\Entity\CertificateRequest;
 use App\Entity\Organization;
 use App\Entity\OrganizationProvider;
 use App\Message\AcmeAccountRegistrationRequested;
-use App\Message\AcmeAccountToDelete;
+use App\Message\AcmeAccountKeyRolloverRequested;
+use App\Message\AcmeAccountUnregistrationRequested;
 use App\Queue\PendingAcmeAccountReader;
 
 final class AcmeAccountTest extends ApiTestCase
@@ -258,14 +259,16 @@ final class AcmeAccountTest extends ApiTestCase
             self::assertSame(['used' => false], $this->json($response));
 
             self::assertSame(204, $this->request('DELETE', '/api/acme_accounts/'.$accountId)->getStatusCode());
-            self::assertSame(404, $this->request('GET', '/api/acme_accounts/'.$accountId)->getStatusCode());
+            // Unregistration is queued for the worker: the row only
+            // disappears once lego has unregistered the account.
+            self::assertSame(200, $this->request('GET', '/api/acme_accounts/'.$accountId)->getStatusCode());
         } finally {
             $this->removeEntity(AcmeAccount::class, $accountId);
             $this->request('DELETE', $organizationIri);
         }
     }
 
-    public function testDeletePublishesToDeleteQueue(): void
+    public function testDeleteQueuesUnregistration(): void
     {
         $organization = $this->createOrganization('Delete Files Org '.bin2hex(random_bytes(4)));
         $organizationIri = '/api/organizations/'.$organization['id'];
@@ -289,20 +292,74 @@ final class AcmeAccountTest extends ApiTestCase
         try {
             self::assertSame(204, $this->request('DELETE', '/api/acme_accounts/'.$accountId)->getStatusCode());
 
-            // The PHP container cannot reach the lego storage: deletion of
-            // account.json/<email>.key is delegated to the Python delete
-            // consumer through the acme_accounts_to_delete queue.
-            $transport = $this->client->getContainer()->get('messenger.transport.acme_accounts_to_delete');
+            // The PHP container cannot run lego: unregistration
+            // (`lego accounts unregister`) is delegated to the Python
+            // worker through the acme_accounts_to_unregister queue,
+            // which deletes the row only on success.
+            $transport = $this->client->getContainer()->get('messenger.transport.acme_accounts_to_unregister');
             $envelopes = $transport->get();
             self::assertCount(1, $envelopes);
             $message = $envelopes[0]->getMessage();
-            self::assertInstanceOf(AcmeAccountToDelete::class, $message);
+            self::assertInstanceOf(AcmeAccountUnregistrationRequested::class, $message);
             self::assertSame($accountId, $message->accountId);
-            self::assertSame($email, $message->email);
-            self::assertSame((int) $server->getId(), $message->serverId);
-            self::assertSame('acme-staging-v02.api.letsencrypt.org', $message->directoryApi);
 
-            self::assertSame(404, $this->request('GET', '/api/acme_accounts/'.$accountId)->getStatusCode());
+            // Still present until the worker unregisters it at the CA.
+            self::assertSame(200, $this->request('GET', '/api/acme_accounts/'.$accountId)->getStatusCode());
+        } finally {
+            $this->removeEntity(AcmeAccount::class, $accountId);
+            $this->request('DELETE', $organizationIri);
+        }
+    }
+
+    public function testRolloverKeyQueuesRollover(): void
+    {
+        $organization = $this->createOrganization('Rollover Org '.bin2hex(random_bytes(4)));
+        $organizationIri = '/api/organizations/'.$organization['id'];
+
+        $entityManager = $this->client->getContainer()->get('doctrine')->getManager();
+        $account = (new AcmeAccount())
+            ->setOrganization($entityManager->getRepository(Organization::class)->find($organization['id']))
+            ->setKeyType($entityManager->getRepository(AcmeKeyType::class)->findOneBy([]))
+            ->setServer($entityManager->getRepository(AcmeServer::class)->findOneBy([]))
+            ->setEmail('rollover-'.bin2hex(random_bytes(4)).'@example.com')
+            ->setAcceptTos(true)
+            ->setStatus(AcmeAccount::STATUS_READY);
+        $entityManager->persist($account);
+        $entityManager->flush();
+        $accountId = (int) $account->getId();
+
+        try {
+            $response = $this->request('POST', '/api/acme_accounts/'.$accountId.'/rollover-key');
+            self::assertSame(202, $response->getStatusCode(), (string) $response->getContent());
+            $queued = $this->json($response);
+            self::assertSame('rollover-queued', $queued['status']);
+            self::assertSame($accountId, $queued['accountId']);
+
+            $transport = $this->client->getContainer()->get('messenger.transport.acme_accounts_to_rollover');
+            $envelopes = $transport->get();
+            self::assertCount(1, $envelopes);
+            $message = $envelopes[0]->getMessage();
+            self::assertInstanceOf(AcmeAccountKeyRolloverRequested::class, $message);
+            self::assertSame($accountId, $message->accountId);
+
+            // Pending while the worker rolls the key over.
+            $response = $this->request('GET', '/api/acme_accounts/'.$accountId);
+            self::assertSame(AcmeAccount::STATUS_PENDING, $this->json($response)['status']);
+
+            // Once a rollover stores a new key, updated_at is exposed.
+            $entityManager->clear();
+            $persisted = $entityManager->getRepository(AcmeAccount::class)->find($accountId);
+            self::assertNotNull($persisted);
+            $persisted->setUpdatedAt(new \DateTimeImmutable('2026-12-20T10:00:00+00:00'));
+            $entityManager->flush();
+            $response = $this->request('GET', '/api/acme_accounts/'.$accountId);
+            self::assertSame('2026-12-20T10:00:00+00:00', $this->json($response)['updatedAt']);
+
+            $response = $this->request('POST', '/api/acme_accounts/'.$accountId.'/rollover-key');
+            self::assertSame(409, $response->getStatusCode(), (string) $response->getContent());
+
+            $response = $this->request('POST', '/api/acme_accounts/999999/rollover-key');
+            self::assertSame(404, $response->getStatusCode());
         } finally {
             $this->removeEntity(AcmeAccount::class, $accountId);
             $this->request('DELETE', $organizationIri);
@@ -333,6 +390,11 @@ final class AcmeAccountTest extends ApiTestCase
             $response = $this->request('GET', '/api/acme_accounts/'.$accountId.'/used');
             self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
             self::assertSame(['used' => true], $this->json($response));
+
+            // An account used by a certificate request cannot be deleted.
+            $response = $this->request('DELETE', '/api/acme_accounts/'.$accountId);
+            self::assertSame(409, $response->getStatusCode(), (string) $response->getContent());
+            self::assertSame(200, $this->request('GET', '/api/acme_accounts/'.$accountId)->getStatusCode());
         } finally {
             $this->removeEntity(CertificateRequest::class, (int) $requestId);
             $this->removeEntity(AcmeAccount::class, $accountId);

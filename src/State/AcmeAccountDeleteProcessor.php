@@ -7,29 +7,31 @@ namespace App\State;
 use ApiPlatform\Metadata\Operation;
 use ApiPlatform\State\ProcessorInterface;
 use App\Entity\AcmeAccount;
-use App\Message\AcmeAccountToDelete;
-use Symfony\Component\DependencyInjection\Attribute\Autowire;
+use App\Entity\CertificateRequest;
+use App\Message\AcmeAccountUnregistrationRequested;
+use Doctrine\Persistence\ManagerRegistry;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\Messenger\MessageBusInterface;
 
 /**
- * Deletes an ACME account: first publishes a deletion request (email +
- * directory_api snapshot) to the `acme_accounts_to_delete` queue, whose
- * dedicated Python consumer (`celery/delete_acme_account.py`, running in
- * the Celery container that can access the lego storage) removes the
- * account files; then deletes the database row.
+ * Deletes an ACME account in two steps: first publishes an
+ * unregistration request (account id) to the
+ * `acme_accounts_to_unregister` queue, whose Python worker runs
+ * `lego accounts unregister` (deactivating the account at the CA and
+ * archiving its files, which only the worker can access) and deletes
+ * the database row only on success — setting the account status to
+ * `error` and keeping the row on failure. The row is therefore still
+ * present right after this processor runs.
  *
- * The PHP container has no access to the lego files, hence the queue
- * hand-off. If publishing fails, the row is kept so the deletion can be
- * retried; the consumer tolerates already-deleted files, so a duplicated
- * queue message is harmless.
+ * An account used by a certificate request cannot be deleted at all
+ * (409): its certificates depend on it.
  *
  * @implements ProcessorInterface<AcmeAccount, AcmeAccount>
  */
 final class AcmeAccountDeleteProcessor implements ProcessorInterface
 {
     public function __construct(
-        #[Autowire(service: 'api_platform.doctrine.orm.state.remove_processor')]
-        private readonly ProcessorInterface $removeProcessor,
+        private readonly ManagerRegistry $registry,
         private readonly MessageBusInterface $messageBus,
     ) {
     }
@@ -37,9 +39,15 @@ final class AcmeAccountDeleteProcessor implements ProcessorInterface
     public function process(mixed $data, Operation $operation, array $uriVariables = [], array $context = []): mixed
     {
         if ($data instanceof AcmeAccount && null !== $data->getId()) {
-            $this->messageBus->dispatch(AcmeAccountToDelete::fromEntity($data));
+            $manager = $this->registry->getManager();
+            $used = $manager->getRepository(CertificateRequest::class)->count(['account' => $data]);
+            if ($used > 0) {
+                throw new ConflictHttpException('This ACME account is used by certificate requests and cannot be deleted.');
+            }
+
+            $this->messageBus->dispatch(AcmeAccountUnregistrationRequested::fromEntity($data));
         }
 
-        return $this->removeProcessor->process($data, $operation, $uriVariables, $context);
+        return null;
     }
 }

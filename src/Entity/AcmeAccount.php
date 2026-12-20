@@ -114,6 +114,15 @@ class AcmeAccount
     #[Groups(['acme_account:read'])]
     private \DateTimeImmutable $createdAt;
 
+    /**
+     * When the account private key was last rolled over (null until
+     * the first successful rollover). Set by the Python worker when it
+     * stores the new key material; read-only through the API.
+     */
+    #[ORM\Column(name: 'updated_at', type: TimestampTzImmutableType::NAME, nullable: true)]
+    #[Groups(['acme_account:read'])]
+    private ?\DateTimeImmutable $updatedAt = null;
+
     public function __construct()
     {
         $this->createdAt = new \DateTimeImmutable();
@@ -229,5 +238,17 @@ class AcmeAccount
     public function getCreatedAt(): \DateTimeImmutable
     {
         return $this->createdAt;
+    }
+
+    public function getUpdatedAt(): ?\DateTimeImmutable
+    {
+        return $this->updatedAt;
+    }
+
+    public function setUpdatedAt(?\DateTimeImmutable $updatedAt): static
+    {
+        $this->updatedAt = $updatedAt;
+
+        return $this;
     }
 }

@@ -10,7 +10,8 @@ acknowledges the raw message only after that publication:
 RabbitMQ queue               Celery task
 ===========================  ======================================
 ``acme_accounts``            ``tasks.register_acme_account``
-``acme_accounts_to_delete``  ``tasks.delete_acme_account_files``
+``acme_accounts_to_unregister``  ``tasks.unregister_acme_account``
+``acme_accounts_to_rollover``  ``tasks.rollover_acme_account_key``
 ``acme_certificate_requests``  ``tasks.acme_certificate_requests``
 ``acme_certificates_to_revoke``  ``tasks.revoke_certificate``
 ``acme_certificates_to_renew``  ``tasks.renew_certificate``
@@ -35,10 +36,15 @@ try:  # Celery >= 5.4
 except ImportError:  # pragma: no cover - anciens Celery
     from celery.worker.consumer import ConsumerStep
 
-from account_deletion import (
-    AccountDeletionError,
-    process_delete_request,
-    validate_delete_request,
+from account_key_rollover import (
+    PermanentRolloverError,
+    TransientRolloverError,
+    process_rollover,
+    validate_rollover,
+)
+from account_unregistration import (
+    process_unregistration,
+    validate_unregistration,
 )
 from account_registration import (
     PermanentRegistrationError,
@@ -115,20 +121,41 @@ def register_acme_account(
     return result
 
 
-@app.task(name="tasks.delete_acme_account_files", bind=True)
-def delete_acme_account_files(self, request: dict[str, Any]) -> dict[str, Any]:
-    """Delete the lego files of a deleted account.
+@app.task(name="tasks.rollover_acme_account_key", bind=True)
+def rollover_acme_account_key(self, data: dict[str, Any]) -> dict[str, Any]:
+    """Roll over an account private key via lego and store the new key.
 
-    Returns the deleted paths; deletion failures are retried after the
-    configured delay.
+    Permanent failures (unknown or non-ready account) are returned as
+    ``{"status": "rejected", ...}`` without retry; transient failures
+    (unreadable new key files, database error) are retried after the
+    configured delay. Lego failures after all attempts are returned by
+    the processing as an ``error`` result (status set to ``error``).
     """
     try:
-        deleted = process_delete_request(request)
-    except AccountDeletionError as exc:
+        return process_rollover(data)
+    except PermanentRolloverError as exc:
+        print(f"Key rollover impossible, giving up: {exc}", flush=True)
+        return {"status": "rejected", "reason": str(exc)}
+    except (TransientRolloverError, psycopg.Error) as exc:
         raise self.retry(
             exc=exc, countdown=_retry_countdown(), max_retries=None
         )
-    return {"email": request.get("email"), "deleted": deleted}
+
+
+@app.task(name="tasks.unregister_acme_account", bind=True)
+def unregister_acme_account(self, data: dict[str, Any]) -> dict[str, Any]:
+    """Unregister an ACME account via lego, then delete its database row.
+
+    On lego failure the processing itself sets the account status to
+    ``error`` and returns an ``error`` result (row kept); transient
+    database failures are retried after the configured delay.
+    """
+    try:
+        return process_unregistration(data)
+    except psycopg.Error as exc:
+        raise self.retry(
+            exc=exc, countdown=_retry_countdown(), max_retries=None
+        )
 
 
 @app.task(name="tasks.acme_certificate_requests", bind=True)
@@ -235,12 +262,25 @@ class SymfonyBridgeStep(ConsumerStep):
             Consumer(
                 channel,
                 queues=[Queue(
-                    "acme_accounts_to_delete",
-                    Exchange("acme_accounts_to_delete", type="fanout"),
+                    "acme_accounts_to_unregister",
+                    Exchange("acme_accounts_to_unregister", type="fanout"),
                     routing_key="",
                     durable=True,
                 )],
-                on_message=self._on_deletion_message,
+                on_message=self._on_unregistration_message,
+                on_decode_error=self._on_decode_error,
+                accept=["json"],
+                prefetch_count=1,
+            ),
+            Consumer(
+                channel,
+                queues=[Queue(
+                    "acme_accounts_to_rollover",
+                    Exchange("acme_accounts_to_rollover", type="fanout"),
+                    routing_key="",
+                    durable=True,
+                )],
+                on_message=self._on_rollover_message,
                 on_decode_error=self._on_decode_error,
                 accept=["json"],
                 prefetch_count=1,
@@ -305,10 +345,16 @@ class SymfonyBridgeStep(ConsumerStep):
             message, validate_registration,
         )
 
-    def _on_deletion_message(self, message) -> None:
+    def _on_unregistration_message(self, message) -> None:
         self._forward(
-            "tasks.delete_acme_account_files", "acme_accounts_to_delete",
-            message, validate_delete_request,
+            "tasks.unregister_acme_account", "acme_accounts_to_unregister",
+            message, validate_unregistration,
+        )
+
+    def _on_rollover_message(self, message) -> None:
+        self._forward(
+            "tasks.rollover_acme_account_key", "acme_accounts_to_rollover",
+            message, validate_rollover,
         )
 
     def _on_certificate_message(self, message) -> None:

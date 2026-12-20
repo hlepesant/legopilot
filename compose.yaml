@@ -77,7 +77,7 @@ services:
       interval: 30s
   # Single Celery worker: task_queues + the SymfonyBridgeStep in
   # celery/tasks.py subscribe the business queues (acme_accounts,
-  # acme_accounts_to_delete, acme_certificate_requests,
+  # acme_accounts_to_unregister, acme_certificate_requests,
   # acme_certificates_to_revoke, acme_certificates_to_renew), one
   # Celery task per treatment type.
   celery:

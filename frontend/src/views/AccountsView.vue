@@ -13,6 +13,7 @@ const servers = ref([])
 const usedById = ref({})
 const deletingId = ref(null)
 const downloadingId = ref(null)
+const rollingId = ref(null)
 const search = ref('')
 const loading = ref(false)
 const error = ref('')
@@ -131,6 +132,42 @@ async function download(account) {
   }
 }
 
+async function rolloverKey(account) {
+  if (rollingId.value !== null) return
+  if (
+    !window.confirm(
+      `Roll over the private key of ACME account "${account.email}"? A new ${keyTypeLabel(account.keyType)} key will be generated and registered at the certification authority; the old key will be replaced.`,
+    )
+  ) {
+    return
+  }
+
+  rollingId.value = account.id
+  error.value = ''
+  try {
+    await api.acmeAccounts.rolloverKey(account.id)
+    // The rollover runs asynchronously in the Celery worker: PHP marks
+    // the account `pending` while it runs, then `ready` (new key stored)
+    // or `error`. Poll until the status settles, up to ~60 s.
+    for (let attempt = 0; attempt < 30; attempt++) {
+      await load()
+      const current = accounts.value.find((a) => a.id === account.id)
+      if (!current || current.status !== 'pending') {
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+    }
+    if (accounts.value.find((a) => a.id === account.id)?.status === 'pending') {
+      error.value =
+        'Key rollover queued; the status has not been updated yet. Refresh the page shortly to check.'
+    }
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    rollingId.value = null
+  }
+}
+
 async function remove(account) {
   if (usedById.value[account.id] !== false) return
   if (!window.confirm(`Delete ACME account "${account.email}"?`)) return
@@ -139,7 +176,17 @@ async function remove(account) {
   error.value = ''
   try {
     await api.acmeAccounts.remove(account.id)
-    await load()
+    // The unregistration runs asynchronously in the Celery worker
+    // (`lego accounts unregister`): poll until the row disappears
+    // (success) or its status flips to error, up to ~60 s.
+    for (let attempt = 0; attempt < 30; attempt++) {
+      await load()
+      const current = accounts.value.find((a) => a.id === account.id)
+      if (!current || current.status === 'error') {
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+    }
   } catch (e) {
     error.value = e.message
   } finally {
@@ -205,7 +252,16 @@ onMounted(load)
             <button
               v-if="account.status === 'ready' && account.id !== null"
               class="btn btn-small"
-              :disabled="downloadingId === account.id || deletingId === account.id"
+              :disabled="rollingId !== null || deletingId === account.id"
+              :title="`Roll over the private key of ${account.email} (same key type)`"
+              @click="rolloverKey(account)"
+            >
+              {{ rollingId === account.id ? 'Rolling over…' : 'Rollover key' }}
+            </button>
+            <button
+              v-if="account.status === 'ready' && account.id !== null"
+              class="btn btn-small"
+              :disabled="downloadingId === account.id || deletingId === account.id || rollingId === account.id"
               :title="`Download account.json and key for ${account.email}`"
               @click="download(account)"
             >
@@ -213,7 +269,7 @@ onMounted(load)
             </button>
             <button
               class="btn btn-small btn-danger"
-              :disabled="account.id === null || usedById[account.id] !== false || deletingId === account.id || downloadingId === account.id"
+              :disabled="account.id === null || usedById[account.id] !== false || deletingId === account.id || downloadingId === account.id || rollingId === account.id"
               :title="account.pendingInQueue ? 'Pending in queue — not yet in the database' : usedById[account.id] ? 'Used in a certificate request' : undefined"
               @click="remove(account)"
             >

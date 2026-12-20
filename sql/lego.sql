@@ -138,7 +138,8 @@ CREATE TABLE IF NOT EXISTS acme_accounts (
   status         varchar(20) NOT NULL DEFAULT 'pending',
   account_json   json,                    -- données du compte au format JSON
   account_key    text,                    -- clé du compte (matériel sensible)
-  created_at     timestamptz NOT NULL DEFAULT now()
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  updated_at     timestamptz              -- horodatage du dernier rollover de clé (null tant qu'aucun rollover)
 );
 
 -- ---------------------------------------------------------------------------

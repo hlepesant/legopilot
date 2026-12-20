@@ -7,19 +7,57 @@ namespace App\Controller;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use App\Archive\ZipWriter;
 use App\Entity\AcmeAccount;
+use App\Message\AcmeAccountKeyRolloverRequested;
 use App\Queue\PendingAcmeAccountReader;
 use Doctrine\Persistence\ManagerRegistry;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\ResponseHeaderBag;
+use Symfony\Component\Messenger\MessageBusInterface;
 
 final class AcmeAccountController extends AbstractController
 {
     public function __construct(
         private readonly ManagerRegistry $registry,
         private readonly PendingAcmeAccountReader $pendingAcmeAccounts,
+        private readonly MessageBusInterface $messageBus,
     ) {
+    }
+
+    /**
+     * Queues a key rollover for the account: publishes an
+     * {@see AcmeAccountKeyRolloverRequested} message for the Python
+     * worker, which runs `lego accounts keyrollover` (same key type),
+     * then stores the new key material back and flips the status from
+     * `pending` (set here) to `ready` — or to `error` on failure.
+     */
+    public function rolloverKey(Request $request): JsonResponse
+    {
+        $id = (int) $request->attributes->get('id');
+        $manager = $this->registry->getManager();
+        $account = $manager->getRepository(AcmeAccount::class)->find($id);
+
+        if (null === $account) {
+            return $this->json(['detail' => 'ACME account not found.'], Response::HTTP_NOT_FOUND);
+        }
+
+        if (AcmeAccount::STATUS_READY !== $account->getStatus()) {
+            return $this->json(
+                ['detail' => sprintf('ACME account is not ready (status: %s) and cannot be rolled over.', $account->getStatus())],
+                Response::HTTP_CONFLICT,
+            );
+        }
+
+        $this->messageBus->dispatch(AcmeAccountKeyRolloverRequested::fromEntity($account));
+
+        $account->setStatus(AcmeAccount::STATUS_PENDING);
+        $manager->flush();
+
+        return $this->json(
+            ['status' => 'rollover-queued', 'accountId' => $id],
+            Response::HTTP_ACCEPTED,
+        );
     }
 
     /**

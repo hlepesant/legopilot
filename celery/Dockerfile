@@ -9,11 +9,12 @@ WORKDIR /app
 
 # Official lego binary, pinned: the Alpine package (5.5.x) does not support
 # the MLDSA key types present in the acme_key_types catalogue.
+# 5.10.3+ is required for `lego accounts unregister` (account deactivation).
 
 # wget -O /tmp/lego.tar.gz \
 #   "https://github.com/go-acme/lego/releases/download/v${LEGO_VERSION}/lego_v${LEGO_VERSION}_linux_${lego_arch}.tar.gz"; \
 
-ARG LEGO_VERSION=5.9.0
+ARG LEGO_VERSION=5.10.3
 ARG TARGETARCH
 RUN apk update && \
     apk add curl
@@ -53,6 +54,6 @@ ENV CELERY_APP=tasks:app \
 
 # No --queues flag: the worker subscribes the internal celery queue
 # (task_queues in tasks.py) plus, via SymfonyBridgeStep, the business
-# queues acme_accounts, acme_accounts_to_delete and acme_certificate_requests.
+# queues acme_accounts, acme_accounts_to_unregister and acme_certificate_requests.
 CMD ["sh", "-c", "exec celery -A ${CELERY_APP} worker --loglevel=${CELERY_LOG_LEVEL} --concurrency=${CELERY_CONCURRENCY} --prefetch-multiplier=1"]
 

@@ -30,6 +30,13 @@ acme_accounts_used:
     controller: App\Controller\AcmeAccountController::used
     methods: [GET]
 
+acme_accounts_rollover_key:
+    path: /api/acme_accounts/{id}/rollover-key
+    controller: App\Controller\AcmeAccountController::rolloverKey
+    methods: [POST]
+    requirements:
+        id: '\d+'
+
 acme_accounts_download:
     path: /api/acme_accounts/{id}/download
     controller: App\Controller\AcmeAccountController::download
