@@ -25,6 +25,8 @@ final readonly class AcmeAccountRegistrationRequested
         public int $serverId,
         public string $email,
         public bool $acceptTos,
+        public ?string $eabKid = null,
+        public ?string $eabHmac = null,
     ) {
     }
 
@@ -38,12 +40,20 @@ final readonly class AcmeAccountRegistrationRequested
             throw new LogicException('An ACME account registration requires an organization, a key type, a server and an email.');
         }
 
+        $eabKid = $account->getEabKid();
+        $eabHmac = $account->getEabHmac();
+        if ((null === $eabKid || '' === trim($eabKid)) !== (null === $eabHmac || '' === trim($eabHmac))) {
+            throw new LogicException('An ACME account registration with EAB requires both an EAB key identifier and an EAB HMAC key.');
+        }
+
         return new self(
             organizationId: $organizationId,
             keyTypeId: $keyTypeId,
             serverId: $serverId,
             email: $account->getEmail(),
             acceptTos: $account->isAcceptTos(),
+            eabKid: $eabKid,
+            eabHmac: $eabHmac,
         );
     }
 }

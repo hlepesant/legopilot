@@ -135,7 +135,7 @@ onMounted(load)
 <template>
   <section class="page-head head-wide">
     <div>
-      <h2>Providers</h2>
+      <h2>DNS Providers</h2>
       <p class="muted">{{ providers.length }} provider(s)</p>
     </div>
     <div class="filters">

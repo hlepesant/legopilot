@@ -5,7 +5,9 @@
 /.env.*.local
 /config/secrets/prod/prod.decrypt.private.php
 /public/bundles/
+!/var/.git_keep
 /var/
+!/vendor/.git_keep
 /vendor/
 ###< symfony/framework-bundle ###
 
@@ -14,3 +16,5 @@
 /.phpunit.cache/
 ###< phpunit/phpunit ###
 .env
+.envrc
+.lego

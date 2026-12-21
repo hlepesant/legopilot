@@ -9,7 +9,19 @@ const router = useRouter()
 const organizations = ref([])
 const servers = ref([])
 const keyTypes = ref([])
-const form = reactive({ email: '', organization: '', server: '', keyType: '', acceptTos: true })
+const form = reactive({
+  email: '',
+  organization: '',
+  server: '',
+  keyType: '',
+  acceptTos: true,
+  eabKid: '',
+  eabHmac: '',
+})
+
+const selectedServerRequiresEab = computed(() =>
+  servers.value.some((server) => `/api/acme_servers/${server.id}` === form.server && server.eab),
+)
 const violations = ref({})
 const saving = ref(false)
 const error = ref('')
@@ -67,6 +79,9 @@ async function submit() {
       server: form.server,
       keyType: form.keyType,
       acceptTos: form.acceptTos,
+      ...(selectedServerRequiresEab.value
+        ? { eabKid: form.eabKid, eabHmac: form.eabHmac }
+        : {}),
     })
     await router.push(backLocation.value)
   } catch (e) {
@@ -133,6 +148,18 @@ async function submit() {
         <label for="account-accept-tos">Accept TOS</label>
         <input id="account-accept-tos" v-model="form.acceptTos" type="checkbox" />
         <p v-if="violations.acceptTos" class="field-error">{{ violations.acceptTos }}</p>
+      </div>
+    </div>
+    <div v-if="selectedServerRequiresEab" class="grid">
+      <div class="field">
+        <label for="account-eab-kid">EAB key identifier</label>
+        <input id="account-eab-kid" v-model="form.eabKid" type="text" required maxlength="255" />
+        <p v-if="violations.eabKid" class="field-error">{{ violations.eabKid }}</p>
+      </div>
+      <div class="field">
+        <label for="account-eab-hmac">EAB HMAC key</label>
+        <input id="account-eab-hmac" v-model="form.eabHmac" type="password" required maxlength="1024" autocomplete="off" />
+        <p v-if="violations.eabHmac" class="field-error">{{ violations.eabHmac }}</p>
       </div>
     </div>
     <p v-if="!organizations.length || !servers.length || !keyTypes.length" class="muted">

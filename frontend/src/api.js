@@ -173,6 +173,10 @@ export const api = {
     remove: (id) => request(`/acme_accounts/${id}`, { method: 'DELETE' }),
     // Queues a `lego accounts keyrollover` in the worker (same key type).
     rolloverKey: (id) => request(`/acme_accounts/${id}/rollover-key`, { method: 'POST' }),
+    // Queues a `lego accounts recover` in the worker (unregistered accounts).
+    recover: (id) => request(`/acme_accounts/${id}/recover`, { method: 'POST' }),
+    // Queues an account import (existing private key) in the worker.
+    import: (data) => request('/acme_accounts/import', { method: 'POST', body: JSON.stringify(data) }),
     used: (id) => request(`/acme_accounts/${id}/used`),
     // Binary (ZIP) response: cannot go through request(), which parses JSON.
     download: async (id) => {
@@ -211,6 +215,18 @@ export const api = {
   },
   system: {
     encryptionKeyStatus: () => request('/encryption_key_status'),
+  },
+  apiKeys: {
+    list: (params) => request(`/api_keys${query(params)}`),
+    get: (id) => request(`/api_keys/${id}`),
+    create: (data) => request('/api_keys', { method: 'POST', body: JSON.stringify(data) }),
+    update: (id, data) => request(`/api_keys/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+    remove: (id) => request(`/api_keys/${id}`, { method: 'DELETE' }),
+  },
+  apiKeyCertificateRequests: {
+    list: (params) => request(`/api_key_certificate_requests${query(params)}`),
+    create: (data) => request('/api_key_certificate_requests', { method: 'POST', body: JSON.stringify(data) }),
+    remove: (id) => request(`/api_key_certificate_requests/${id}`, { method: 'DELETE' }),
   },
   acmeKeyTypes: {
     list: (params) => request(`/acme_key_types${query(params)}`),

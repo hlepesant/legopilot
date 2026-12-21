@@ -85,6 +85,10 @@ DELETE_ACCOUNT_SQL = """
 DELETE FROM acme_accounts WHERE id = %(account_id)s
 """
 
+MARK_UNREGISTERED_SQL = """
+UPDATE acme_accounts SET status = 'unregistered' WHERE id = %(account_id)s
+"""
+
 ALREADY_DEACTIVATED_MARKERS = (
     "already deactivated",
     "already unregistered",
@@ -155,6 +159,17 @@ def delete_account_row(account_id: int) -> None:
     with psycopg.connect(DATABASE_URL) as connection:
         with connection.cursor() as cursor:
             cursor.execute(DELETE_ACCOUNT_SQL, {"account_id": account_id})
+
+
+def mark_unregistered(account_id: int) -> None:
+    """Set the account status to ``unregistered`` (row kept).
+
+    Only used by account recovery to restore the previous status
+    after a failed recovery attempt.
+    """
+    with psycopg.connect(DATABASE_URL) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(MARK_UNREGISTERED_SQL, {"account_id": account_id})
 
 
 def unregister_with_lego(details: dict[str, Any]) -> bool:
@@ -254,8 +269,10 @@ def process_unregistration(payload: Any) -> dict[str, Any]:
     On success the account row is deleted. On failure (lego attempts
     exhausted, missing catalogue data, or the row cannot be deleted
     because certificate requests still reference it) the row is kept
-    with status ``error``. An account already gone from the database
-    is an idempotent success. Transient ``psycopg.Error`` errors
+    with status ``error``. An account already ``unregistered`` (legacy
+    rows kept by an earlier behavior) is deleted right away without
+    re-running lego, and an account already gone from the database is
+    an idempotent success. Transient ``psycopg.Error`` errors
     propagate (except the foreign-key case above) so the Celery task
     retries.
     """
@@ -265,10 +282,18 @@ def process_unregistration(payload: Any) -> dict[str, Any]:
     details = lookup_account(account_id)
     if details is None:
         print(
-            f"ACME account {account_id} already deleted, nothing to do",
+            f"ACME account {account_id} already gone, nothing to do",
             flush=True,
         )
         return {"status": "deleted", "account_id": account_id, "already_deleted": True}
+
+    if details.get("status") == "unregistered":
+        delete_account_row(account_id)
+        print(
+            f"ACME account {account_id} already unregistered, row deleted",
+            flush=True,
+        )
+        return {"status": "deleted", "account_id": account_id, "already_unregistered": True}
 
     email = str(details.get("email") or "").strip()
     server = str(details.get("directory_url") or details.get("server_shortcode") or "").strip()

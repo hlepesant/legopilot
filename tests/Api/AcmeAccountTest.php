@@ -11,7 +11,10 @@ use App\Entity\CertificateRequest;
 use App\Entity\Organization;
 use App\Entity\OrganizationProvider;
 use App\Message\AcmeAccountRegistrationRequested;
+use App\Message\AcmeAccountImportRequested;
 use App\Message\AcmeAccountKeyRolloverRequested;
+use App\Message\AcmeAccountRecoveryRequested;
+use App\Message\AcmeAccountToDelete;
 use App\Message\AcmeAccountUnregistrationRequested;
 use App\Queue\PendingAcmeAccountReader;
 
@@ -145,6 +148,9 @@ final class AcmeAccountTest extends ApiTestCase
             'keyType' => '/api/acme_key_types/'.$keyType['id'],
             'server' => '/api/acme_servers/'.$server['id'],
             'acceptTos' => true,
+            // The first seeded server (actalis) requires EAB credentials.
+            'eabKid' => 'kid-test',
+            'eabHmac' => 'hmac-test',
         ]);
         self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
         $created = $this->json($response);
@@ -201,6 +207,8 @@ final class AcmeAccountTest extends ApiTestCase
                 'keyType' => '/api/acme_key_types/'.$keyType['id'],
                 'server' => '/api/acme_servers/'.$server['id'],
                 'acceptTos' => true,
+                'eabKid' => 'kid-test',
+                'eabHmac' => 'hmac-test',
             ]);
             self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
 
@@ -311,6 +319,166 @@ final class AcmeAccountTest extends ApiTestCase
         }
     }
 
+    public function testImportQueuesImport(): void
+    {
+        $organization = $this->createOrganization('Import Org '.bin2hex(random_bytes(4)));
+        $organizationIri = '/api/organizations/'.$organization['id'];
+        $email = 'import-'.bin2hex(random_bytes(4)).'@example.com';
+
+        $entityManager = $this->client->getContainer()->get('doctrine')->getManager();
+        $server = $entityManager->getRepository(AcmeServer::class)->findOneBy(['shortcode' => 'letsencrypt-staging']);
+        $keyType = $entityManager->getRepository(AcmeKeyType::class)->findOneBy(['type' => 'EC256']);
+        self::assertNotNull($server);
+        self::assertNotNull($keyType);
+        $server->setStatus(AcmeServer::STATUS_ENABLE);
+        $keyType->setStatus(AcmeKeyType::STATUS_ENABLE);
+        $entityManager->flush();
+        $serverId = (int) $server->getId();
+        $keyTypeId = (int) $keyType->getId();
+        $entityManager->clear();
+
+        $keyResource = openssl_pkey_new([
+            'private_key_type' => \OPENSSL_KEYTYPE_EC,
+            'curve_name' => 'prime256v1',
+        ]);
+        self::assertNotFalse($keyResource);
+        self::assertTrue(openssl_pkey_export($keyResource, $privateKey));
+
+        try {
+            // An invalid PEM is rejected with a field violation.
+            $response = $this->request('POST', '/api/acme_accounts/import', [
+                'organization' => $organizationIri,
+                'email' => $email,
+                'server' => '/api/acme_servers/'.$server->getId(),
+                'keyType' => '/api/acme_key_types/'.$keyType->getId(),
+                'privateKey' => 'not a pem',
+            ]);
+            self::assertSame(422, $response->getStatusCode(), (string) $response->getContent());
+            self::assertContains('privateKey', array_column($this->json($response)['violations'], 'propertyPath'));
+
+            $response = $this->request('POST', '/api/acme_accounts/import', [
+                'organization' => $organizationIri,
+                'email' => $email,
+                'server' => '/api/acme_servers/'.$server->getId(),
+                'keyType' => '/api/acme_key_types/'.$keyType->getId(),
+                'privateKey' => $privateKey,
+            ]);
+            self::assertSame(202, $response->getStatusCode(), (string) $response->getContent());
+            self::assertSame('import-queued', $this->json($response)['status']);
+
+            $transport = $this->client->getContainer()->get('messenger.transport.acme_accounts_to_import');
+            $envelopes = $transport->get();
+            self::assertCount(1, $envelopes);
+            $message = $envelopes[0]->getMessage();
+            self::assertInstanceOf(AcmeAccountImportRequested::class, $message);
+            self::assertSame($organization['id'], $message->organizationId);
+            self::assertSame($keyType->getId(), $message->keyTypeId);
+            self::assertSame($server->getId(), $message->serverId);
+            self::assertSame($email, $message->email);
+            self::assertSame(trim($privateKey), $message->privateKey);
+
+            // Nothing is persisted at submission time (registration model).
+            $response = $this->request('GET', '/api/acme_accounts?organization='.urlencode($organizationIri));
+            self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+            self::assertNotContains($email, array_column($this->json($response), 'email'));
+
+            // A second import is listed as pending (import) by the reader,
+            // without ever exposing the private key.
+            $secondEmail = 'import-pending-'.bin2hex(random_bytes(4)).'@example.com';
+            $response = $this->request('POST', '/api/acme_accounts/import', [
+                'organization' => $organizationIri,
+                'email' => $secondEmail,
+                'server' => '/api/acme_servers/'.$server->getId(),
+                'keyType' => '/api/acme_key_types/'.$keyType->getId(),
+                'privateKey' => $privateKey,
+            ]);
+            self::assertSame(202, $response->getStatusCode(), (string) $response->getContent());
+
+            $pending = $this->client->getContainer()->get(PendingAcmeAccountReader::class)->read();
+            $entry = null;
+            foreach ($pending as $candidate) {
+                if (($candidate['email'] ?? null) === $secondEmail) {
+                    $entry = $candidate;
+                    break;
+                }
+            }
+            self::assertNotNull($entry);
+            self::assertNull($entry['id']);
+            self::assertSame('pending', $entry['status']);
+            self::assertTrue($entry['pendingImport']);
+            self::assertFalse($entry['pendingInQueue']);
+            self::assertArrayNotHasKey('privateKey', $entry);
+        } finally {
+            // Restore the seeded disabled statuses for the other suites.
+            $restoreManager = $this->client->getContainer()->get('doctrine')->getManager();
+            $restoreManager->clear();
+            $restoreManager->getRepository(AcmeServer::class)->find($serverId)?->setStatus(AcmeServer::STATUS_DISABLE);
+            $restoreManager->getRepository(AcmeKeyType::class)->find($keyTypeId)?->setStatus(AcmeKeyType::STATUS_DISABLE);
+            $restoreManager->flush();
+            $this->request('DELETE', $organizationIri);
+        }
+    }
+
+    public function testRegistrationWithEabOnEabServerQueuesCredentials(): void
+    {
+        $organization = $this->createOrganization('Eab Org '.bin2hex(random_bytes(4)));
+        $organizationIri = '/api/organizations/'.$organization['id'];
+        $email = 'eab-'.bin2hex(random_bytes(4)).'@example.com';
+
+        $entityManager = $this->client->getContainer()->get('doctrine')->getManager();
+        $server = $entityManager->getRepository(AcmeServer::class)->findOneBy(['shortcode' => 'letsencrypt-staging']);
+        $keyType = $entityManager->getRepository(AcmeKeyType::class)->findOneBy(['type' => 'EC256']);
+        self::assertNotNull($server);
+        self::assertNotNull($keyType);
+        $serverId = (int) $server->getId();
+        $keyTypeId = (int) $keyType->getId();
+        $server->setEab(true);
+        $entityManager->flush();
+        $entityManager->clear();
+
+        try {
+            // Missing HMAC on an EAB-required server: 422 on eabHmac.
+            $response = $this->request('POST', '/api/acme_accounts', [
+                'email' => $email,
+                'organization' => $organizationIri,
+                'keyType' => '/api/acme_key_types/'.$keyTypeId,
+                'server' => '/api/acme_servers/'.$serverId,
+                'acceptTos' => true,
+                'eabKid' => 'kid-123',
+            ]);
+            self::assertSame(422, $response->getStatusCode(), (string) $response->getContent());
+            self::assertContains('eabHmac', array_column($this->json($response)['violations'], 'propertyPath'));
+
+            $response = $this->request('POST', '/api/acme_accounts', [
+                'email' => $email,
+                'organization' => $organizationIri,
+                'keyType' => '/api/acme_key_types/'.$keyTypeId,
+                'server' => '/api/acme_servers/'.$serverId,
+                'acceptTos' => true,
+                'eabKid' => 'kid-123',
+                'eabHmac' => 'hmac-secret-value',
+            ]);
+            self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
+            $created = $this->json($response);
+            self::assertSame('kid-123', $created['eabKid']);
+            self::assertArrayNotHasKey('eabHmac', $created);
+
+            $transport = $this->client->getContainer()->get('messenger.transport.acme_accounts');
+            $envelopes = $transport->get();
+            self::assertCount(1, $envelopes);
+            $message = $envelopes[0]->getMessage();
+            self::assertInstanceOf(AcmeAccountRegistrationRequested::class, $message);
+            self::assertSame('kid-123', $message->eabKid);
+            self::assertSame('hmac-secret-value', $message->eabHmac);
+        } finally {
+            $restoreManager = $this->client->getContainer()->get('doctrine')->getManager();
+            $restoreManager->clear();
+            $restoreManager->getRepository(AcmeServer::class)->find($serverId)?->setEab(false);
+            $restoreManager->flush();
+            $this->request('DELETE', $organizationIri);
+        }
+    }
+
     public function testRolloverKeyQueuesRollover(): void
     {
         $organization = $this->createOrganization('Rollover Org '.bin2hex(random_bytes(4)));
@@ -360,6 +528,94 @@ final class AcmeAccountTest extends ApiTestCase
 
             $response = $this->request('POST', '/api/acme_accounts/999999/rollover-key');
             self::assertSame(404, $response->getStatusCode());
+        } finally {
+            $this->removeEntity(AcmeAccount::class, $accountId);
+            $this->request('DELETE', $organizationIri);
+        }
+    }
+
+    public function testRecoverQueuesRecovery(): void
+    {
+        $organization = $this->createOrganization('Recover Org '.bin2hex(random_bytes(4)));
+        $organizationIri = '/api/organizations/'.$organization['id'];
+
+        $entityManager = $this->client->getContainer()->get('doctrine')->getManager();
+        $account = (new AcmeAccount())
+            ->setOrganization($entityManager->getRepository(Organization::class)->find($organization['id']))
+            ->setKeyType($entityManager->getRepository(AcmeKeyType::class)->findOneBy([]))
+            ->setServer($entityManager->getRepository(AcmeServer::class)->findOneBy([]))
+            ->setEmail('recover-'.bin2hex(random_bytes(4)).'@example.com')
+            ->setAcceptTos(true)
+            ->setStatus(AcmeAccount::STATUS_UNREGISTERED);
+        $entityManager->persist($account);
+        $entityManager->flush();
+        $accountId = (int) $account->getId();
+
+        try {
+            $response = $this->request('POST', '/api/acme_accounts/'.$accountId.'/recover');
+            self::assertSame(202, $response->getStatusCode(), (string) $response->getContent());
+            $queued = $this->json($response);
+            self::assertSame('recovery-queued', $queued['status']);
+            self::assertSame($accountId, $queued['accountId']);
+
+            $transport = $this->client->getContainer()->get('messenger.transport.acme_accounts_to_recover');
+            $envelopes = $transport->get();
+            self::assertCount(1, $envelopes);
+            $message = $envelopes[0]->getMessage();
+            self::assertInstanceOf(AcmeAccountRecoveryRequested::class, $message);
+            self::assertSame($accountId, $message->accountId);
+
+            // Pending while the worker recovers the account.
+            $response = $this->request('GET', '/api/acme_accounts/'.$accountId);
+            self::assertSame(AcmeAccount::STATUS_PENDING, $this->json($response)['status']);
+
+            $response = $this->request('POST', '/api/acme_accounts/'.$accountId.'/recover');
+            self::assertSame(409, $response->getStatusCode(), (string) $response->getContent());
+
+            $response = $this->request('POST', '/api/acme_accounts/999999/recover');
+            self::assertSame(404, $response->getStatusCode());
+        } finally {
+            $this->removeEntity(AcmeAccount::class, $accountId);
+            $this->request('DELETE', $organizationIri);
+        }
+    }
+
+    public function testPermanentDeleteOfUnregisteredQueuesFileDeletion(): void
+    {
+        $organization = $this->createOrganization('Permanent Delete Org '.bin2hex(random_bytes(4)));
+        $organizationIri = '/api/organizations/'.$organization['id'];
+        $email = 'perm-delete-'.bin2hex(random_bytes(4)).'@example.com';
+
+        $entityManager = $this->client->getContainer()->get('doctrine')->getManager();
+        $server = $entityManager->getRepository(AcmeServer::class)->findOneBy(['shortcode' => 'letsencrypt-staging']);
+        self::assertNotNull($server);
+        $account = (new AcmeAccount())
+            ->setOrganization($entityManager->getRepository(Organization::class)->find($organization['id']))
+            ->setKeyType($entityManager->getRepository(AcmeKeyType::class)->findOneBy([]))
+            ->setServer($server)
+            ->setEmail($email)
+            ->setAcceptTos(true)
+            ->setStatus(AcmeAccount::STATUS_UNREGISTERED);
+        $entityManager->persist($account);
+        $entityManager->flush();
+        $accountId = (int) $account->getId();
+
+        try {
+            self::assertSame(204, $this->request('DELETE', '/api/acme_accounts/'.$accountId)->getStatusCode());
+
+            // Permanent deletion goes through the file-deletion queue:
+            // the worker removes the lego files, then the row.
+            $transport = $this->client->getContainer()->get('messenger.transport.acme_accounts_to_delete');
+            $envelopes = $transport->get();
+            self::assertCount(1, $envelopes);
+            $message = $envelopes[0]->getMessage();
+            self::assertInstanceOf(AcmeAccountToDelete::class, $message);
+            self::assertSame($accountId, $message->accountId);
+            self::assertSame($email, $message->email);
+            self::assertSame((int) $server->getId(), $message->serverId);
+            self::assertSame('acme-staging-v02.api.letsencrypt.org', $message->directoryApi);
+
+            self::assertSame(200, $this->request('GET', '/api/acme_accounts/'.$accountId)->getStatusCode());
         } finally {
             $this->removeEntity(AcmeAccount::class, $accountId);
             $this->request('DELETE', $organizationIri);

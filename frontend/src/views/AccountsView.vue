@@ -11,6 +11,7 @@ const organizations = ref([])
 const keyTypes = ref([])
 const servers = ref([])
 const usedById = ref({})
+const unregisteringId = ref(null)
 const deletingId = ref(null)
 const downloadingId = ref(null)
 const rollingId = ref(null)
@@ -168,21 +169,25 @@ async function rolloverKey(account) {
   }
 }
 
-async function remove(account) {
+async function removePermanently(account) {
   if (usedById.value[account.id] !== false) return
-  if (!window.confirm(`Delete ACME account "${account.email}"?`)) return
+  if (
+    !window.confirm(
+      `Permanently delete ACME account "${account.email}"? Its stored data and local lego files will be removed.`,
+    )
+  ) {
+    return
+  }
 
   deletingId.value = account.id
   error.value = ''
   try {
     await api.acmeAccounts.remove(account.id)
-    // The unregistration runs asynchronously in the Celery worker
-    // (`lego accounts unregister`): poll until the row disappears
-    // (success) or its status flips to error, up to ~60 s.
+    // File + row deletion runs asynchronously in the Celery worker:
+    // poll until the row disappears, up to ~60 s.
     for (let attempt = 0; attempt < 30; attempt++) {
       await load()
-      const current = accounts.value.find((a) => a.id === account.id)
-      if (!current || current.status === 'error') {
+      if (!accounts.value.some((a) => a.id === account.id)) {
         break
       }
       await new Promise((resolve) => setTimeout(resolve, 2000))
@@ -191,6 +196,38 @@ async function remove(account) {
     error.value = e.message
   } finally {
     deletingId.value = null
+  }
+}
+
+async function unregister(account) {
+  if (usedById.value[account.id] !== false) return
+  if (
+    !window.confirm(
+      `Unregister ACME account "${account.email}"? It will be deactivated at the certification authority and marked as unregistered.`,
+    )
+  ) {
+    return
+  }
+
+  unregisteringId.value = account.id
+  error.value = ''
+  try {
+    await api.acmeAccounts.remove(account.id)
+    // The unregistration runs asynchronously in the Celery worker
+    // (`lego accounts unregister`): poll until the status flips to
+    // unregistered (success) or error, up to ~60 s.
+    for (let attempt = 0; attempt < 30; attempt++) {
+      await load()
+      const current = accounts.value.find((a) => a.id === account.id)
+      if (!current || current.status === 'unregistered' || current.status === 'error') {
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+    }
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    unregisteringId.value = null
   }
 }
 
@@ -212,6 +249,11 @@ onMounted(load)
       <button class="btn" type="button" :disabled="loading" title="Refresh" aria-label="Refresh" @click="load">
         <span class="refresh-icon" :class="{ spinning: loading }" aria-hidden="true">↻</span>
       </button>
+      <RouterLink
+        v-if="route.params.id"
+        class="btn"
+        :to="{ name: 'organization-account-import', params: { id: route.params.id } }"
+      >Import account</RouterLink>
       <RouterLink class="btn btn-primary" :to="newAccountLocation">New account</RouterLink>
       <RouterLink class="btn" :to="{ name: 'organizations' }">Back to organizations</RouterLink>
     </div>
@@ -246,13 +288,14 @@ onMounted(load)
           <td>
             <span class="badge" :class="`badge-${account.status}`">{{ account.status }}</span>
             <span v-if="account.pendingInQueue" class="muted">(queue)</span>
+            <span v-else-if="account.pendingImport" class="muted">(import)</span>
           </td>
           <td class="muted">{{ formatDate(account.createdAt) }}</td>
           <td class="right">
             <button
               v-if="account.status === 'ready' && account.id !== null"
               class="btn btn-small"
-              :disabled="rollingId !== null || deletingId === account.id"
+              :disabled="rollingId !== null || unregisteringId === account.id"
               :title="`Roll over the private key of ${account.email} (same key type)`"
               @click="rolloverKey(account)"
             >
@@ -261,19 +304,29 @@ onMounted(load)
             <button
               v-if="account.status === 'ready' && account.id !== null"
               class="btn btn-small"
-              :disabled="downloadingId === account.id || deletingId === account.id || rollingId === account.id"
+              :disabled="downloadingId === account.id || unregisteringId === account.id || rollingId === account.id"
               :title="`Download account.json and key for ${account.email}`"
               @click="download(account)"
             >
               {{ downloadingId === account.id ? 'Downloading…' : 'Download' }}
             </button>
             <button
+              v-if="account.status === 'unregistered'"
               class="btn btn-small btn-danger"
-              :disabled="account.id === null || usedById[account.id] !== false || deletingId === account.id || downloadingId === account.id || rollingId === account.id"
-              :title="account.pendingInQueue ? 'Pending in queue — not yet in the database' : usedById[account.id] ? 'Used in a certificate request' : undefined"
-              @click="remove(account)"
+              :disabled="account.id === null || usedById[account.id] !== false || deletingId === account.id"
+              :title="usedById[account.id] ? 'Used in a certificate request' : undefined"
+              @click="removePermanently(account)"
             >
               {{ deletingId === account.id ? 'Deleting…' : 'Delete' }}
+            </button>
+            <button
+              v-else
+              class="btn btn-small btn-danger"
+              :disabled="account.id === null || usedById[account.id] !== false || unregisteringId === account.id || downloadingId === account.id || rollingId === account.id || deletingId === account.id"
+              :title="account.pendingInQueue ? 'Pending in queue — not yet in the database' : usedById[account.id] ? 'Used in a certificate request' : undefined"
+              @click="unregister(account)"
+            >
+              {{ unregisteringId === account.id ? 'Unregistering…' : 'Unregister' }}
             </button>
           </td>
         </tr>

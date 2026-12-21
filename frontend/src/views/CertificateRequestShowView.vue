@@ -11,6 +11,8 @@ const certificates = ref([])
 const filePopup = ref(null)
 const filePopupLoading = ref(false)
 const filePopupError = ref('')
+const showCurlPopup = ref(false)
+const apiBase = window.location.origin
 const revokingId = ref(null)
 const deletingId = ref(null)
 const downloadingArchiveId = ref(null)
@@ -195,6 +197,7 @@ function closeFilePopup() {
 function onKeydown(event) {
   if (event.key === 'Escape') {
     closeFilePopup()
+    showCurlPopup.value = false
   }
 }
 
@@ -347,6 +350,13 @@ onUnmounted(() => {
                 @click="downloadArchive(certificate)"
               >{{ downloadingArchiveId === certificate.id ? 'Downloading…' : 'Download' }}</button>
               <button
+                v-if="certificate.status === 'valid'"
+                class="btn btn-small mono"
+                type="button"
+                title="Display the cURL command to download this certificate"
+                @click="showCurlPopup = true"
+              >cURL</button>
+              <button
                 v-if="certificate.status === 'revoked'"
                 class="btn btn-small btn-danger"
                 type="button"
@@ -380,6 +390,25 @@ onUnmounted(() => {
       <p v-if="filePopupLoading" class="empty">Loading…</p>
       <p v-else-if="filePopupError" class="alert alert-error">{{ filePopupError }}</p>
       <pre v-else class="file-content mono">{{ filePopup.content }}</pre>
+    </div>
+  </div>
+
+  <div v-if="showCurlPopup" class="modal-overlay" @click.self="showCurlPopup = false">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="cURL example">
+      <div class="modal-head">
+        <h3>Download a certificate with cURL</h3>
+        <button class="btn btn-small" type="button" autofocus @click="showCurlPopup = false">Close</button>
+      </div>
+      <pre class="file-content mono"># Latest valid certificate of request {{ route.params.requestId }}, as a ZIP archive
+# (replace &lt;your-api-token&gt; with a token of this organization):
+curl -H "X-API-Key: &lt;your-api-token&gt;" \
+  "{{ apiBase }}/api/certificate-downloads/{{ route.params.requestId }}" \
+  -o certificate.zip
+
+# …or a single file (?file=crt|issuer-crt|key|json):
+curl -H "X-API-Key: &lt;your-api-token&gt;" \
+  "{{ apiBase }}/api/certificate-downloads/{{ route.params.requestId }}?file=key" \
+  -o certificate.key</pre>
     </div>
   </div>
 </template>

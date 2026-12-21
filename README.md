@@ -1,344 +1,244 @@
-# Lego Web Management API
+# Lego Web Management
 
-API to manage **organizations** and **users**, built with
-[API Platform](https://api-platform.com/) on Symfony. The data model is the one
-described in [`sql/lego.sql`](sql/lego.sql): that SQL file remains the
-source of truth for the database schema.
+Application de gestion de certificats ACME (type Let's Encrypt) basée sur
+[lego](https://go-acme.github.io/lego/) en **DNS-01** :
 
-## Stack
+- création et administration d'**organisations** et d'**utilisateurs** ;
+- configuration, par organisation, d'un **fournisseur DNS** (catalogue lego :
+  252 providers) et de ses paramètres d'authentification (secrets chiffrés) ;
+- gestion de **comptes ACME** par organisation : enregistrement auprès d'une
+  autorité de certification, changement de clé (rollover), désinscription ;
+- **demandes de certificats** (domaines + SANs) traitées en arrière-plan par
+  un worker qui exécute `lego run`, avec renouvellement et révocation ;
+- **clés API d'organisation** permettant à un système externe de télécharger
+  un certificat et sa clé par un simple appel cURL authentifié.
 
-| Component     | Version |
-|---------------|---------|
-| PHP           | 8.4     |
-| Symfony       | 7.4 LTS |
-| API Platform  | 5.0     |
-| Doctrine ORM  | 3.x     |
-| PostgreSQL    | 17      |
-| RabbitMQ      | latest (compose service) |
+L'interface web permet à un administrateur de gérer les organisations et les
+référentiels (serveurs ACME, types de clé, catalogue des providers) ; un
+utilisateur membre atterrit directement sur les demandes de certificats de
+son organisation.
 
-## Features
+## Architecture
 
-- Full CRUD for `Organization` and `User` (GET, POST, PUT, PATCH, DELETE).
-- Certificate management: `CertificateRequest` (the ACME order: domain, SANs,
-  email, key type, provider) and `Certificate` (the obtained certificate:
-  status, storage path, issue/expiration dates), plus the provider catalog
-  (`Provider`, read-only) and per-organization DNS provider configurations
-  (`OrganizationProvider`).
-- Creating a certificate request publishes it to RabbitMQ (see
-  [RabbitMQ](#rabbitmq)).
-- Role-based access: only administrators can create organizations; the web UI
-  lands admins on the organizations list and members on the certificate
-  requests of their organization.
-- Organizations are soft-deleted (`organizations.status = 'deleted'`) and
-  hidden from the API instead of being removed with their data.
-- JWT authentication: `POST /api/login` checks the email + password against the
-  `users` table and returns a signed token; every other API route requires
-  `Authorization: Bearer <token>` (see [Authentication](#authentication)).
-- Validation: unique organization name, username and email, non-blank fields,
-  `role` restricted to `admin` / `member`, organization required for a user.
-- Passwords are hashed (bcrypt) before storage, are write-only, and are never
-  returned by the API.
-- Filtering and sorting:
-  - organizations: `?name=`, `?order[name]=desc`, `?order[createdAt]=...`
-  - users: `?username=`, `?email=`, `?role=`, `?organization=/api/organizations/1`
-- Pagination and OpenAPI documentation with Swagger UI.
-- Deleting an organization deletes its users (database `ON DELETE CASCADE`).
+| Composant | Rôle | Accès |
+|---|---|---|
+| **Frontend** (`frontend/`) | SPA Vue 3 + Vite + Vue Router : organisations, utilisateurs, comptes ACME, demandes/certificats, tokens. Sert aussi de terminaison `/api` en dev (proxy vers le backend). | http://localhost:5173 |
+| **Backend** (`src/`, `config/`) | API Symfony 7.4 + API Platform 5 : CRUD des entités, JWT, validation, publication des messages métier vers RabbitMQ. Ne touche jamais le stockage lego. | http://localhost:8000/api (Swagger : `/api/docs`) |
+| **PostgreSQL 17** | Base unique. Le schéma fait foi dans `sql/lego.sql` (Doctrine ne gère pas le schéma : pas de migrations Doctrine, cf. `sql/migrations/` pour les bases existantes). | hôte : `localhost:5433` |
+| **RabbitMQ** | Bus entre le backend et le worker : un exchange/queue fanout par type d'opération asynchrone (voir le tableau des queues plus bas). UI de gestion : http://localhost:15672 (`lego`/`lego`). | `localhost:5672` |
+| **Celery** (`celery/`) | Worker Python unique (lego **5.10.3** épinglé dans l'image). C'est lui qui exécute réellement lego (register, run/renew/revoke, keyrollover, unregister), lit/écrit le volume `lego_data` (`/app/.lego` : comptes, certificats, archives) et met la base à jour. Ses variables d'environnement de provider sont lues en base et déchiffrées au moment de l'exécution. | logs : `docker compose logs -f celery` |
 
-## Getting started
+Flux d'une opération asynchrone (création de certificat, par exemple) :
 
-Requirements: Docker with Compose.
+```text
+Navigateur ──JWT──► Backend PHP ──publie──► RabbitMQ ──► Celery (lego run)
+   ▲                      │                                    │
+   │                      └──────── PostgreSQL ◄───────────────┘
+   └────────── polling / refresh des statuts ──────────┘
+```
+
+Le backend et le worker partagent la même base ; le worker convertit chaque
+message brut Symfony en tâche Celery interne (bridge `SymfonyBridgeStep`
+dans `celery/tasks.py`), puis le relit en base par identifiant.
+
+## Fonctionnement
+
+### Organisations, utilisateurs, providers DNS
+
+- Organisations **supprimées logiquement** (`status = 'deleted'`, masquées par
+  l'API) ; seuls les administrateurs peuvent en créer.
+- Utilisateurs actifs ou désactivés (un compte désactivé ne peut pas se
+  connecter) ; mots de passe hachés bcrypt, jamais retournés par l'API.
+- Catalogue des providers DNS lego (lecture seule en API) ; par organisation,
+  une configuration provider peut être associée à des valeurs de paramètres :
+  les valeurs secrètes sont **chiffrées au repos** (libsodium secretbox, clé
+  `APP_ENCRYPTION_KEY` partagée entre le backend et le worker).
+
+### Comptes ACME
+
+L'enregistrement ne persiste rien côté PHP : le formulaire publie un message
+et le worker exécute `lego accounts register`, relit les fichiers du compte
+et insère la ligne (`ready`, ou `error` après tentatives épuisées). Le compte
+en attente reste visible dans la liste des comptes (marqué « (queue) »).
+
+- **Rollover de clé** (bouton de la liste) : le compte passe en `pending`,
+  le worker exécute `lego accounts keyrollover` (même type de clé), stocke la
+  nouvelle clé et repasse le compte en `ready` + `updated_at` renseigné ;
+  en cas d'échec, statut `error`.
+- **Unregister** (bouton de la liste) : le worker exécute
+  `lego accounts unregister` (désactivation chez la CA + archivage des
+  fichiers) ; en cas de succès, la ligne du compte est **supprimée**
+  de la base, en cas d'échec elle est conservée avec le statut
+  `error`. Un compte utilisé par une demande de certificat est refusé
+  (`409`).
+- **Import** (bouton de la liste) : l'import d'un compte déjà enregistré
+  chez la CA à partir de sa clé privée (collée dans le formulaire) —
+  traitement asynchrone façon enregistrement, ligne insérée ensuite en
+  `ready` ou `error`.
+- **Compte `unregistered`** (lignes héritées d'un ancien comportement
+  qui conservait la ligne) : la seule action proposée est **Delete**
+  (suppression définitive : fichiers `.lego/accounts` puis ligne en
+  base, via le worker). L'endpoint de recover
+  (`POST /api/acme_accounts/{id}/recover`, restauration de la clé
+  depuis la base + `lego accounts recover`) reste disponible via
+  l'API pour les comptes encore actifs chez la CA, mais n'est plus
+  exposé dans la liste — une désactivation CA est irréversible chez
+  Let's Encrypt.
+
+### Certificats
+
+Une **demande** (`acme_certificate_requests`) décrit l'ordre ACME : domaine,
+SANs, type de clé, compte ACME, provider DNS et organisation. À la création,
+le worker exécute `lego run` en DNS-01 avec les paramètres du provider
+déchiffrés depuis la base, puis stocke **le contenu** des fichiers produits
+(`.crt`, `.issuer.crt`, `.key`, `.json`) dans la ligne `acme_certificates`
+correspondante et passe la demande à `valid` (ou `error`).
+
+Une demande peut accumuler **plusieurs certificats** (chaque renouvellement
+ajoute une ligne ; les anciens contenus sont conservés) :
+
+- **Renew** (page de détail) : émet un nouveau certificat
+  (`lego run --renew-force`) sans toucher aux précédents ;
+- **Revoke** (par ligne) : révocation réelle chez la CA
+  (`lego certificates revoke`), puis statut `revoked` ; les boutons de
+  visualisation/téléchargement disparaissent pour ces lignes, un bouton
+  **Delete** permet alors de supprimer définitivement la ligne ;
+- **Suppression de la demande** : si des certificats `valid` existent, ils
+  sont d'abord révoqués (tâche asynchrone, demande en `processing`), puis la
+  demande et ses certificats sont supprimés ; en cas d'échec de révocation,
+  rien n'est supprimé.
+
+La page de détail d'une demande affiche la demande (SANs, provider, compte,
+statut, dates) et la liste de ses certificats (statut, émission, expiration),
+avec l'affichage du contenu des fichiers en popup, le téléchargement d'une
+archive ZIP de tous les fichiers du certificat, la révocation et la
+suppression des certificats révoqués.
+
+### Clés API et téléchargement cURL
+
+Une **clé API** appartient à une organisation (statut `enable`/`disable`,
+expiration optionnelle) et n'autorise que les **demandes explicitement
+liées** (`api_key_certificate_requests`, avec clés étrangères composites
+garantissant l'appartenance à la même organisation). Seul le SHA-256 du token
+est stocké ; le token en clair n'est montré qu'à la création (depuis la
+page organisation, bouton **Token** ; la page Administration sert à la
+modération : activer/désactiver, supprimer).
+
+Téléchargement, authentifié par l'en-tête `X-API-Key` (token invalide, absent,
+désactivé ou expiré → `401` ; clé non liée à la demande → `403` ; aucun
+certificat `valid` → `409`) :
+
+```bash
+# Archive ZIP complète du dernier certificat valide de la demande
+curl -H "X-API-Key: <token>" http://localhost:8000/api/certificate-downloads/<requestId> -o certificate.zip
+
+# Un fichier seul (?file=crt|issuer-crt|key|json)
+curl -H "X-API-Key: <token>" "http://localhost:8000/api/certificate-downloads/<requestId>?file=key" -o certificate.key
+```
+
+Chaque téléchargement réussi incrémente le compteur `counter` de la clé et
+met à jour `last_used_at` (visibles dans la liste des tokens). Le bouton
+**cURL** sur chaque certificat valide de la page de détail affiche la commande
+correspondante dans une popup.
+
+## Files RabbitMQ et tâches Celery
+
+| Queue | Tâche | Effet |
+|---|---|---|
+| `acme_accounts` | `tasks.register_acme_account` | `lego accounts register` puis insertion du compte |
+| `acme_accounts_to_rollover` | `tasks.rollover_acme_account_key` | `lego accounts keyrollover`, nouvelle clé stockée en base |
+| `acme_accounts_to_unregister` | `tasks.unregister_acme_account` | `lego accounts unregister`, suppression de la ligne en cas de succès |
+| `acme_accounts_to_recover` | `tasks.recover_acme_account` | restauration de la clé depuis la base + `lego accounts recover`, statut `ready` |
+| `acme_accounts_to_import` | `tasks.import_acme_account` | import d'un compte existant par sa clé privée (`lego accounts recover`), ligne insérée `ready`/`error` |
+| `acme_accounts_to_delete` | `tasks.delete_acme_account_files` | suppression définitive : fichiers `.lego/accounts` puis ligne en base |
+| `acme_certificate_requests` | `tasks.acme_certificate_requests` | `lego run` (création), insertion du certificat |
+| `acme_certificates_to_renew` | `tasks.renew_certificate` | `lego run --renew-force`, nouveau certificat ajouté |
+| `acme_certificates_to_revoke` | `tasks.revoke_certificate` | `lego certificates revoke`, statut `revoked` |
+| `acme_certificate_requests_to_delete` | `tasks.delete_certificate_request` | révocation des certificats valides puis suppression de la demande |
+
+## Démarrage
+
+Prérequis : Docker avec Compose.
 
 ```bash
 docker compose up --build -d
 ```
 
-- Web UI (Vue): <http://localhost:5173>
-- API: <http://localhost:8000/api>
-- Swagger UI: <http://localhost:8000/api/docs>
-- OpenAPI JSON: `curl -H 'Accept: application/vnd.openapi+json' http://localhost:8000/api/docs`
+- Web UI : http://localhost:5173
+- API : http://localhost:8000/api — Swagger UI : http://localhost:8000/api/docs
+- RabbitMQ management : http://localhost:15672 (`lego`/`lego`)
 
-The PostgreSQL database is initialized on first start from
-`sql/lego.sql` (schema + seed data) and `sql/providers_seed.sql` (DNS
-provider catalog, see below). `sql/zz-init-test-db.sh` additionally creates the
-`lego_test` database used by PHPUnit.
-
-### Reset the database
-
-The init scripts only run when the database volume is created:
+La base PostgreSQL est initialisée au premier démarrage du volume depuis
+`sql/lego.sql` (schéma + données de départ) et `sql/providers_seed.sql`
+(catalogue lego). Pour réinitialiser :
 
 ```bash
-docker compose down -v
-docker compose up -d
+docker compose down -v && docker compose up -d
 ```
 
-## RabbitMQ
+Compte administrateur seedé : `hugues@example.com` / `changeme` (à changer).
+Après modification de `celery/` : `docker compose build celery && docker compose up -d celery`.
 
-`POST /api/certificate_requests` publishes the created request to RabbitMQ
-through Symfony Messenger (`php-amqp` extension, AMQP transport). The message
-`App\Message\CertificateRequestCreated` is routed to the `messages` queue as
-JSON:
+## Variables d'environnement importantes
 
-```json
-{"requestId":2,"domain":"mq.example.com","sans":["www.mq.example.com"],
- "keyType":"ec256",
- "organizationId":1,"organizationProviderId":3,
- "createdAt":"2026-12-07T16:17:00+00:00"}
+| Variable | Où | Rôle |
+|---|---|---|
+| `APP_ENCRYPTION_KEY` | backend **et** celery (interpolée depuis le `.env` du projet) | Chiffrement/déchiffrement des secrets des providers DNS (secretbox) |
+| `APP_JWT_SECRET`, `APP_JWT_TTL` | backend | Signature et durée de vie des JWT de session |
+| `DATABASE_URL` | backend, celery | Base PostgreSQL |
+| `MESSENGER_TRANSPORT_DSN` / `CELERY_BROKER_URL` | backend, celery | Connexion RabbitMQ |
+| `LEGO_DNS_RESOLVERS` | celery | Résolveurs publics pour les contrôles de propagation DNS-01 (`1.1.1.1:53,8.8.8.8:53` par défaut : le résolveur Docker intégré met en cache les `NXDOMAIN` de `_acme-challenge`) |
+| `LEGO_BINARY`, `LEGO_MAX_ATTEMPTS`, `LEGO_RETRY_DELAY_SECONDS`, `LEGO_TIMEOUT_SECONDS`, `LEGO_RUN_TIMEOUT_SECONDS` | celery | Exécution lego (tentatives, délais, timeouts) |
+
+## Modèle de données (résumé)
+
+```text
+organizations (id, name UNIQUE, status active|deleted, created_at)
+users         (organization_id FK, username/email UNIQUE, password hash,
+               role admin|member, status active|disabled)
+acme_providers + acme_provider_parameters   -- catalogue lego (252 providers)
+organization_acme_providers (+ parameters)  -- config DNS par organisation ;
+                                              -- secrets chiffrés (value XOR encrypted_value)
+acme_servers (shortcode, directory_url/api, status enable|disable,
+              eab = EAB requis à l'inscription)
+acme_key_types (type EC256/RSA2048…, status enable|disable)
+acme_accounts (organization, key_type, server, email, accepttos,
+               status pending|ready|error|unregistered, account_json, account_key,
+               eab_kid, eab_hmac chiffré,
+               created_at, updated_at = dernier rollover de clé)
+acme_certificate_requests (organization, organization_provider, account,
+               domain, sans[], key_type, status pending|processing|valid|error)
+acme_certificates (certificate_request_id FK, status valid|expired|revoked,
+               storage_path, issued_at, expires_at,
+               crt_content, issuer_crt_content, key_content, json_content)
+api_keys      (organization, created_by, name, key_hash UNIQUE,
+               status enable|disable, expires_at, last_used_at,
+               counter = nombre de téléchargements réussis)
+api_key_certificate_requests (api_key, certificate_request, organization_id)
 ```
 
-- Broker: `rabbitmq` service of `compose.yaml` (durable queue, persistent
-  messages, `rabbitmq-lib` volume). Management UI on
-  <http://localhost:15672> (`lego` / `lego`).
-- DSN: `MESSENGER_TRANSPORT_DSN` in `.env`
-  (`amqp://lego:lego@rabbitmq:5672/%2f/messages`).
-- If the broker is unreachable the request creation fails: the request is
-  never silently lost.
-- In tests the transport is `in-memory://`
-  (`when@test` in `config/packages/messenger.yaml`), so PHPUnit asserts the
-  published message without a broker.
+Détail complet et source de vérité : `sql/lego.sql` ; changements pour bases
+existantes dans `sql/migrations/` (à appliquer manuellement, cf. en-têtes).
 
-Inspect the queue:
+## Endpoints principaux
 
-```bash
-docker compose exec rabbitmq rabbitmqctl list_queues name messages
-# or the management API
-curl -u lego:lego http://localhost:15672/api/queues/%2F/messages
-```
+| Méthode | URI | Description |
+|---|---|---|
+| POST | `/api/login` | Email + mot de passe → JWT |
+| GET | `/api/me` | Utilisateur courant |
+| CRUD | `/api/organizations`, `/api/users` | Organisations / utilisateurs |
+| GET | `/api/providers`, `/api/provider_parameters` | Catalogue lego (lecture) |
+| CRUD | `/api/organization_providers`, `/api/organization_provider_parameters` | Configuration DNS par organisation |
+| CRUD | `/api/acme_servers`, `/api/acme_key_types` | Référentiels CA / types de clé (avec statut) |
+| GET/POST/DELETE | `/api/acme_accounts` (+ `rollover-key`, `recover`, `import`) | Comptes ACME ; création/rollover/recover/import via queue, désinscription asynchrone puis suppression de la ligne en cas de succès, suppression définitive d'un compte déjà désinscrit via queue |
+| CRUD | `/api/certificate_requests` (+ `POST …/{id}/renew`) | Demandes de certificats ; renouvellement asynchrone |
+| CRUD | `/api/certificates` (+ `POST …/{id}/revoke`, `GET …/{id}/download/{file}`, `GET …/{id}/download-archive`) | Certificats émis |
+| CRUD | `/api/api_keys`, `/api/api_key_certificate_requests` | Clés API d'organisation et leurs liaisons |
+| GET | `/api/certificate-downloads/{requestId}` | Téléchargement authentifié par clé API (`X-API-Key`) |
 
-## Frontend (Vue)
-
-The `frontend/` directory contains a [Vue 3](https://vuejs.org/) single-page
-application (Vite + Vue Router) to manage organizations and users from the
-browser:
-
-- Login page: sign in with the email/password of a `users` row; the JWT is kept
-  in `localStorage` and sent as a Bearer token, with a Log out button. Any
-  `401` clears the session and returns to the login page.
-- Organizations page: list, filter, create, edit and delete organizations;
-  each row has a **Users** action that opens the users page filtered on that
-  organization.
-- Users page: list, filter by role, search by username/email, create, edit and
-  delete users; each user is assigned to an organization and a role, and the
-  password is only sent on creation/change (it is never displayed).
-- Certificates page (also reachable from the **Certificates** action of an
-  organization row): manage certificate requests (domain, SANs, ACME email,
-  key type, DNS provider) and their certificates (status, storage path,
-  issue/expiration dates). The request form offers to configure a DNS provider
-  inline when the organization has none.
-- Validation errors returned by the API (`422`) are shown next to the fields.
-
-### Navigation
-
-- The top bar only links to **Organizations** and **Providers**; users and
-  certificate requests are reached from an organization row.
-- The **Providers** page lists the provider catalog 20 per page, in catalog
-  order (by id, not alphabetically). Each row has an **Info** button opening
-  the provider parameters page (`/providers/:id/parameters`), which lists the
-  environment variables expected by lego (name, required, secret) with a
-  **Back to providers** button.
-- After login, an **admin** lands on the organizations list; a **member**
-  lands on the certificate requests of their organization.
-- Only administrators can create an organization (`POST /api/organizations`
-  returns `403` otherwise). The creation form is a dedicated page
-  (`/organizations/new`) that redirects to the list once created.
-- Each organization row offers **Edit**, **Users**, **Certificates** and
-  **Delete**; deleting is a soft delete (the organization disappears from the
-  list but keeps its users and data).
-- The certificate requests page shows a **New organization** button for
-  administrators.
-- The users page lists users with a **New user** button leading to the creation
-  page (`/users/new`, organization field hidden and taken from the context).
-  An active user row offers **Edit** and **Disable**; a disabled user is shown
-  greyed out with **Enable** and **Delete** (permanent) instead. Disabled users
-  cannot log in (`App\Security\UserChecker`).
-
-It runs in its own container (`frontend` service, Node 22 + Vite dev server on
-port 5173). The Vite dev server proxies `/api` to the `php` service, so the
-browser only talks to `http://localhost:5173` and no CORS configuration is
-needed. Source changes are hot-reloaded thanks to the bind mount; dependencies
-live in the `frontend_node_modules` volume.
-
-Useful commands:
-
-```bash
-# Rebuild the frontend image after changing package.json
-docker compose build frontend && docker compose up -d frontend
-
-# Install a new npm package
-docker compose exec frontend npm install <package>
-
-# Production build (output in frontend/dist)
-docker compose exec frontend npm run build
-```
-
-## Endpoints
-
-| Method | URI | Description |
-|--------|-----|-------------|
-| POST | `/api/login` | Email + password → JWT (`{"token": "..."}`) |
-| GET | `/api/me` | Current authenticated user |
-| GET/POST | `/api/organizations` | List / create organizations |
-| GET/PUT/PATCH/DELETE | `/api/organizations/{id}` | Read / update / delete |
-| GET/POST | `/api/users` | List / create users |
-| GET/PUT/PATCH/DELETE | `/api/users/{id}` | Read / update / delete |
-| GET | `/api/providers` | lego DNS provider catalog (read-only) |
-| GET/POST/PATCH/DELETE | `/api/organization_providers` | DNS provider configured per organization |
-| GET/POST/PUT/PATCH/DELETE | `/api/certificate_requests` | Certificate requests (ACME orders) |
-| GET/POST/PUT/PATCH/DELETE | `/api/certificates` | Issued certificates (one per request) |
-
-All routes except `/api/login` and `/api/docs` require a valid Bearer token.
-
-### Examples
-
-Plain JSON (`application/json`) and JSON-LD (`application/ld+json`) are both
-accepted. PATCH accepts `application/json` or `application/merge-patch+json`.
-
-```bash
-# Log in (seeded admin, see below) and keep the token
-TOKEN=$(curl -s -X POST http://localhost:8000/api/login \
-     -H 'Content-Type: application/json' \
-     -d '{"email":"hugues@example.com","password":"changeme"}' | sed -E 's/.*"token":"([^"]+)".*/\1/')
-
-# Who am I?
-curl http://localhost:8000/api/me -H "Authorization: Bearer $TOKEN"
-
-# Create an organization
-curl -X POST http://localhost:8000/api/organizations \
-     -H "Authorization: Bearer $TOKEN" \
-     -H 'Content-Type: application/json' \
-     -d '{"name":"Acme"}'
-
-# Create a user in that organization (organization is an IRI).
-# password is written only, hashed server-side and never returned.
-curl -X POST http://localhost:8000/api/users \
-     -H "Authorization: Bearer $TOKEN" \
-     -H 'Content-Type: application/json' \
-     -d '{"username":"alice","email":"alice@example.com","password":"s3cret-pass","role":"member","organization":"/api/organizations/3"}'
-
-# Promote the user
-curl -X PATCH http://localhost:8000/api/users/2 \
-     -H "Authorization: Bearer $TOKEN" \
-     -H 'Content-Type: application/json' \
-     -d '{"role":"admin"}'
-
-# Users of an organization
-curl 'http://localhost:8000/api/users?organization=/api/organizations/3' \
-     -H "Authorization: Bearer $TOKEN"
-```
-
-Validation errors return `422` with the violated constraints; unknown
-resources return `404`; missing/invalid credentials or token return `401`.
-
-## Authentication
-
-- Login: `POST /api/login` with `{"email": "...", "password": "..."}`. The
-  credentials are checked against the `users` table (entity provider on
-  `email`, bcrypt hash in `password`) by Symfony's `json_login` firewall.
-- The response contains a signed JWT (HS256, payload: `sub`, `email`, `iat`,
-  `exp`). Send it as `Authorization: Bearer <token>`.
-- Configuration (`.env`):
-  - `APP_JWT_SECRET`: signing secret (32 random bytes, hex). **Change it for
-    each environment**; generate one with
-    `php -r 'echo bin2hex(random_bytes(32));'`.
-  - `APP_JWT_TTL`: token lifetime in seconds (default `3600`).
-- A token is invalid after `APP_JWT_TTL`, if the secret changed, or if the user
-  was deleted. Roles (`ROLE_ADMIN` / `ROLE_MEMBER`) are read from the database
-  on each request, not from the token.
-- The frontend stores the token in `localStorage` and redirects to `/login` on
-  `401`.
-
-## Data model
-
-`Organization` maps the `organizations` table and `User` the `users` table of
-`sql/lego.sql`:
-
-```
-organizations (id, name UNIQUE, status CHECK IN ('active','deleted'), created_at)
-users (id, organization_id → organizations.id ON DELETE CASCADE,
-       username UNIQUE, email UNIQUE, password (hash), role CHECK IN ('admin','member'),
-       status CHECK IN ('active','disabled'), created_at)
-```
-
-The seeded administrator is `Hugues` (`hugues@example.com`), with the demo
-password `changeme` (bcrypt hash in the SQL file). It is the login account of
-the web UI and API. Change it before any real use.
-
-### Schema changes on an existing database
-
-`sql/lego.sql` only creates missing objects; it never alters an existing
-table. When the model changes on a database that already exists, apply the
-matching script from `sql/migrations/` (e.g.
-`sql/migrations/2026_12_06_users_add_email_password.sql`):
-
-```bash
-docker compose exec -T database psql -U lego -d lego -v ON_ERROR_STOP=1 \
-    < sql/migrations/2026_12_06_users_add_email_password.sql
-```
-
-A fresh database (`docker compose down -v`) gets the up-to-date schema directly
-from `sql/lego.sql`.
-
-The SQL file also defines `acme_providers`, `acme_provider_parameters`,
-`organization_acme_providers`, `organization_acme_provider_parameters`,
-`acme_certificate_requests` and `acme_certificates`. The API exposes `acme_providers`
-(read-only), `organization_acme_providers`, `acme_certificate_requests` and
-`acme_certificates`; `acme_provider_parameters` and
-`organization_acme_provider_parameters` (secret values) are not exposed yet.
-
-### Certificate requests and certificates
-
-A certificate request is the ACME order; a certificate is its result (at most
-one per request):
-
-```
-acme_certificate_requests (id, organization_id → organizations ON DELETE CASCADE,
-                      organization_provider_id → organization_acme_providers,
-                      domain, sans text[], key_type,
-                      status CHECK IN ('pending','processing','valid','error'),
-                      created_at, updated_at)
-acme_certificates (id, certificate_request_id UNIQUE → acme_certificate_requests ON DELETE CASCADE,
-              status CHECK IN ('valid','expired','revoked'),
-              storage_path, issued_at, expires_at, created_at, updated_at)
-```
-
-The request is serialized inside the certificate (`certificateRequest`), so a
-certificate response contains the domain, SANs, organization and provider.
-
-### DNS provider catalog
-
-`acme_providers` and `acme_provider_parameters` are populated from the official lego
-documentation (<https://go-acme.github.io/lego/dns/>): 252 DNS providers and
-1594 environment variables. The generated data lives in
-`sql/providers_seed.sql` and is applied by the Docker init scripts.
-
-- Credentials listed in a provider's *Credentials* table are marked
-  `required = true`; variables from *Additional Configuration* (TTL, timeout,
-  endpoint, ...) are `required = false`.
-- The documentation does not flag sensitive values, so `is_secret` is a
-  heuristic: names containing `TOKEN`, `SECRET`, `PASSWORD`, `KEY`, `APIKEY`,
-  `ACCESSKEY` or `CREDENTIAL(S)` are considered secret, unless they are file
-  paths (`FILE`, `PATH`, `DIR`, `URL`, `URI`, `ENDPOINT`).
-- The `providers` table only stores a code and a display name; the website URL
-  and the minimum lego version shown in the documentation are not represented
-  in the schema.
-
-To refresh the catalog (Node 22+, pages are cached in `var/lego-dns-cache`):
-
-```bash
-docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
-    -e CACHE_DIR=/app/var/lego-dns-cache \
-    -v "$PWD":/app -w /app node:22-alpine \
-    node tools/fetch-lego-providers.mjs
-```
-
-Doctrine does not manage the schema: migrations are not used and the tables
-come from the SQL file. The mapping can be checked with:
-
-```bash
-docker compose exec php php bin/console doctrine:schema:validate --skip-sync
-```
-
-(`--skip-sync` is required because the full schema contains a PostgreSQL
-`text[]` column that Doctrine cannot introspect.)
+Toutes les routes (sauf `/api/login`, `/api/docs` et les téléchargements par
+clé API) exigent un JWT (`Authorization: Bearer …`). Voir le Swagger UI pour
+le détail des champs.
 
 ## Tests
 
@@ -346,33 +246,38 @@ docker compose exec php php bin/console doctrine:schema:validate --skip-sync
 docker compose exec php php bin/phpunit
 ```
 
-Functional tests run against the `lego_test` database in the test environment
-(`APP_ENV=test`, see `phpunit.dist.xml` and `when@test` in
-`config/packages/doctrine.yaml`).
+Les tests fonctionnels utilisent la base `lego_test` et un transport Messenger
+en mémoire (aucun RabbitMQ requis). Le worker Celery n'a pas de suite automatisée
+dans le dépôt ; son comportement est couvert par les revues de code et des
+tests manuels documentés dans `celery/README.md`.
 
-## Project structure
+## Structure du projet
 
+```text
+frontend/                 Application Vue 3 (page par écran, API dans src/api.js)
+src/Entity/               Entités Doctrine = ressources API Platform
+src/State/                Processors custom (publication RabbitMQ, hachage, suppressions)
+src/Message/              DTO publiés vers le worker (JSON)
+src/Controller/           Endpoints non-CRUD (téléchargements, renew/revoke/rollover, statut…)
+src/Encryption/           Chiffrement des secrets des providers (libsodium)
+celery/                   Worker Celery : tasks.py (bridge + tâches), un module par opération
+sql/lego.sql              Schéma PostgreSQL de référence + données initiales
+sql/migrations/           Migrations pour bases existantes
+sql/providers_seed.sql    Catalogue généré des providers DNS lego
+tools/                    Génération du catalogue (scraper de la doc lego)
+config/packages/          Configuration Symfony/API Platform/Messenger/Sécurité
+rabbitmq/                 Définitions RabbitMQ pré-déclarées
+tests/Api/                Tests fonctionnels API
 ```
-sql/lego.sql        Database schema + seed data (source of truth)
-sql/migrations/         Incremental schema changes for existing databases
-sql/providers_seed.sql  Generated lego DNS provider catalog
-tools/                  Data generation scripts (lego provider scraper)
-frontend/               Vue 3 + Vite application (containerized on port 5173)
-src/Entity/             Organization, User (Doctrine entities + API resources)
-src/Repository/         Doctrine repositories
-src/Doctrine/           Custom Doctrine type for PostgreSQL timestamptz
-src/State/              UserPasswordProcessor (password hashing)
-src/Controller/         "/" redirects to the API docs
-tests/Api/              Functional API tests
-backend/Dockerfile      PHP 8.4 CLI image (pdo_pgsql, intl, amqp) for the dev server
-compose.yaml            PHP dev server + Vue dev server + PostgreSQL 17
-config/packages/        Symfony/API Platform/Doctrine configuration
-```
 
-## Notes
+## Notes d'exploitation
 
-- This API has **no authentication**. It is intended for local/trusted use;
-  add security (JWT, API key, network restrictions, ...) before exposing it.
-- The dev server is PHP's built-in server (`php -S`), started by
-  `compose.yaml`; use a real web server (e.g. FrankenPHP or nginx + PHP-FPM)
-  in production.
+- **Logs lego** : `docker compose logs -f celery` (la commande exécutée et sa
+  sortie sont journalisées ; les valeurs secrètes des providers ne le sont jamais).
+- **Stockage lego** : le volume `lego_data` contient comptes, certificats et
+  archives du worker ; les contenus essentiels sont aussi stockés en base
+  (`account_key`, `*_content` des certificats), ce qui permet au worker de
+  restaurer les fichiers manquants avant un rollover/une révocation.
+- **Resynchronisation du schéma** : `sql/lego.sql` ne crée que les objets
+  manquants ; sur une base existante, appliquer le script correspondant de
+  `sql/migrations/` au lieu de recréer le volume.

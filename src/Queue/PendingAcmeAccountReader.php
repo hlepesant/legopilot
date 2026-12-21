@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Queue;
 
 use App\Entity\AcmeAccount;
+use App\Message\AcmeAccountImportRequested;
 use App\Message\AcmeAccountRegistrationRequested;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
@@ -17,12 +18,16 @@ use Symfony\Component\Messenger\Transport\TransportInterface;
  * merge them with the `acme_accounts` table (status `pending`, no
  * database id yet).
  *
- * Two sources are peeked and merged: the raw `acme_accounts` queue
- * (messages not yet converted by the Celery bridge) and the
- * `acme_accounts_pending` visibility copies the bridge publishes and the
- * registration task removes on completion — those copies stay readable
- * while the task runs, when both the raw message (already acknowledged)
- * and the task message (unacked) are invisible to management peeks.
+ * Two sources are peeked and merged per kind: the raw queue (messages
+ * not yet converted by the Celery bridge) and the visibility copies
+ * (`acme_accounts_pending` for registrations,
+ * `acme_accounts_import_pending` for imports, sanitized without the
+ * private key) the bridge publishes and the tasks remove on completion
+ * — those copies stay readable while the task runs, when both the raw
+ * message (already acknowledged) and the task message (unacked) are
+ * invisible to management peeks. Import entries carry
+ * `pendingImport: true` (instead of `pendingInQueue`) so the frontend
+ * displays them as “pending (import)”.
  *
  * In production (AMQP transport) the queue is peeked through the RabbitMQ
  * Management HTTP API (`ackmode=ack_requeue_true`: messages are requeued),
@@ -39,12 +44,16 @@ final class PendingAcmeAccountReader
 {
     private const QUEUE_NAME = 'acme_accounts';
     private const PENDING_QUEUE_NAME = 'acme_accounts_pending';
+    private const IMPORT_QUEUE_NAME = 'acme_accounts_to_import';
+    private const IMPORT_PENDING_QUEUE_NAME = 'acme_accounts_import_pending';
     private const MANAGEMENT_PORT = 15672;
     private const MAX_PEEKED_MESSAGES = 100;
 
     public function __construct(
         #[Autowire(service: 'messenger.transport.acme_accounts')]
         private readonly TransportInterface $transport,
+        #[Autowire(service: 'messenger.transport.acme_accounts_to_import')]
+        private readonly TransportInterface $importTransport,
         #[Autowire(env: 'MESSENGER_TRANSPORT_DSN')]
         private readonly string $dsn,
         private readonly LoggerInterface $logger,
@@ -52,7 +61,7 @@ final class PendingAcmeAccountReader
     }
 
     /**
-     * @return list<array{id: null, email: string, organization: string, server: string, keyType: string, acceptTos: bool, status: string, createdAt: null, pendingInQueue: true}>
+     * @return list<array{id: null, email: string, organization: string, server: string, keyType: string, acceptTos: bool, status: string, createdAt: null, pendingInQueue: bool, pendingImport: bool}>
      */
     public function read(): array
     {
@@ -72,7 +81,7 @@ final class PendingAcmeAccountReader
     }
 
     /**
-     * @return list<array{id: null, email: string, organization: string, server: string, keyType: string, acceptTos: bool, status: string, createdAt: null, pendingInQueue: true}>
+     * @return list<array{id: null, email: string, organization: string, server: string, keyType: string, acceptTos: bool, status: string, createdAt: null, pendingInQueue: bool, pendingImport: bool}>
      */
     private function readFromInMemoryTransport(): array
     {
@@ -89,12 +98,25 @@ final class PendingAcmeAccountReader
                 );
             }
         }
+        foreach ($this->importTransport->get() as $envelope) {
+            $message = $envelope->getMessage();
+            if ($message instanceof AcmeAccountImportRequested) {
+                $items[] = $this->toItem(
+                    $message->organizationId,
+                    $message->keyTypeId,
+                    $message->serverId,
+                    $message->email,
+                    true,
+                    true,
+                );
+            }
+        }
 
         return $items;
     }
 
     /**
-     * @return list<array{id: null, email: string, organization: string, server: string, keyType: string, acceptTos: bool, status: string, createdAt: null, pendingInQueue: true}>
+     * @return list<array{id: null, email: string, organization: string, server: string, keyType: string, acceptTos: bool, status: string, createdAt: null, pendingInQueue: bool, pendingImport: bool}>
      */
     private function peekViaManagementApi(): array
     {
@@ -114,18 +136,24 @@ final class PendingAcmeAccountReader
         $pathParts = isset($parts['path']) ? explode('/', trim($parts['path'], '/')) : [];
         $vhost = isset($pathParts[0]) && '' !== $pathParts[0] ? rawurldecode($pathParts[0]) : '/';
 
-        $rawItems = $this->peekQueue($baseUrl, $vhost, $headers, self::QUEUE_NAME, false);
-        $copyItems = $this->peekQueue($baseUrl, $vhost, $headers, self::PENDING_QUEUE_NAME, true);
+        $rawItems = $this->peekQueue($baseUrl, $vhost, $headers, self::QUEUE_NAME);
+        $copyItems = $this->peekQueue($baseUrl, $vhost, $headers, self::PENDING_QUEUE_NAME, 'registration');
 
-        return $this->mergeByPayloadCount($rawItems, $copyItems);
+        $rawImportItems = $this->peekQueue($baseUrl, $vhost, $headers, self::IMPORT_QUEUE_NAME, null, true);
+        $copyImportItems = $this->peekQueue($baseUrl, $vhost, $headers, self::IMPORT_PENDING_QUEUE_NAME, 'import', true);
+
+        return [
+            ...$this->mergeByPayloadCount($rawItems, $copyItems),
+            ...$this->mergeByPayloadCount($rawImportItems, $copyImportItems),
+        ];
     }
 
     /**
      * @param list<string> $headers
      *
-     * @return list<array{id: null, email: string, organization: string, server: string, keyType: string, acceptTos: bool, status: string, createdAt: null, pendingInQueue: true}>
+     * @return list<array{id: null, email: string, organization: string, server: string, keyType: string, acceptTos: bool, status: string, createdAt: null, pendingInQueue: bool, pendingImport: bool}>
      */
-    private function peekQueue(string $baseUrl, string $vhost, array $headers, string $queueName, bool $wrapped): array
+    private function peekQueue(string $baseUrl, string $vhost, array $headers, string $queueName, ?string $wrappedKey = null, bool $pendingImport = false): array
     {
         $queueUrl = $baseUrl.'/api/queues/'.rawurlencode($vhost).'/'.rawurlencode($queueName);
 
@@ -146,10 +174,10 @@ final class PendingAcmeAccountReader
         foreach ($messages as $message) {
             $payload = \is_array($message) ? ($message['payload'] ?? null) : null;
             $payload = \is_string($payload) ? json_decode($payload, true) : null;
-            if ($wrapped && \is_array($payload)) {
-                $payload = $payload['registration'] ?? null;
+            if (null !== $wrappedKey && \is_array($payload)) {
+                $payload = $payload[$wrappedKey] ?? null;
             }
-            $item = \is_array($payload) ? $this->toItemFromPayload($payload) : null;
+            $item = \is_array($payload) ? $this->toItemFromPayload($payload, $pendingImport) : null;
             if (null !== $item) {
                 $items[] = $item;
             }
@@ -200,15 +228,17 @@ final class PendingAcmeAccountReader
     /**
      * @param array<string, mixed> $payload
      *
-     * @return array{id: null, email: string, organization: string, server: string, keyType: string, acceptTos: bool, status: string, createdAt: null, pendingInQueue: true}|null
+     * @return array{id: null, email: string, organization: string, server: string, keyType: string, acceptTos: bool, status: string, createdAt: null, pendingInQueue: bool, pendingImport: bool}|null
      */
-    private function toItemFromPayload(array $payload): ?array
+    private function toItemFromPayload(array $payload, bool $pendingImport = false): ?array
     {
         $organizationId = $payload['organizationId'] ?? null;
         $keyTypeId = $payload['keyTypeId'] ?? null;
         $serverId = $payload['serverId'] ?? null;
         $email = $payload['email'] ?? null;
-        $acceptTos = $payload['acceptTos'] ?? null;
+        // Import payloads carry no acceptTos (the account already exists
+        // at the CA); display them as accepted, like the inserted row.
+        $acceptTos = $payload['acceptTos'] ?? ($pendingImport ? true : null);
 
         if (!\is_int($organizationId) || !\is_int($keyTypeId) || !\is_int($serverId)
             || !\is_string($email) || '' === $email || !\is_bool($acceptTos)) {
@@ -216,13 +246,13 @@ final class PendingAcmeAccountReader
             return null;
         }
 
-        return $this->toItem($organizationId, $keyTypeId, $serverId, $email, $acceptTos);
+        return $this->toItem($organizationId, $keyTypeId, $serverId, $email, $acceptTos, $pendingImport);
     }
 
     /**
-     * @return array{id: null, email: string, organization: string, server: string, keyType: string, acceptTos: bool, status: string, createdAt: null, pendingInQueue: true}
+     * @return array{id: null, email: string, organization: string, server: string, keyType: string, acceptTos: bool, status: string, createdAt: null, pendingInQueue: bool, pendingImport: bool}
      */
-    private function toItem(int $organizationId, int $keyTypeId, int $serverId, string $email, bool $acceptTos): array
+    private function toItem(int $organizationId, int $keyTypeId, int $serverId, string $email, bool $acceptTos, bool $pendingImport = false): array
     {
         return [
             'id' => null,
@@ -233,7 +263,8 @@ final class PendingAcmeAccountReader
             'acceptTos' => $acceptTos,
             'status' => AcmeAccount::STATUS_PENDING,
             'createdAt' => null,
-            'pendingInQueue' => true,
+            'pendingInQueue' => !$pendingImport,
+            'pendingImport' => $pendingImport,
         ];
     }
 

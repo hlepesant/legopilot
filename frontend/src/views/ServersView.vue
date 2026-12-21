@@ -85,6 +85,7 @@ onMounted(load)
         <tr>
           <th>Shortcode</th>
           <th>Status</th>
+          <th>EAB</th>
           <th class="right">Actions</th>
         </tr>
       </thead>
@@ -92,6 +93,7 @@ onMounted(load)
         <tr v-for="server in servers" :key="server.id">
           <td class="mono">{{ server.shortcode }}</td>
           <td><span class="badge" :class="server.status === 'enable' ? 'badge-valid' : ''">{{ server.status }}</span></td>
+          <td><span class="badge" :class="server.eab ? 'badge-admin' : ''">{{ server.eab ? 'required' : 'no' }}</span></td>
           <td class="right">
             <button
               class="btn btn-small"

@@ -37,6 +37,9 @@ security:
 
     # Note: Only the *first* matching rule is applied
     access_control:
+        # Authenticated by an organization API key inside the controller
+        # (X-API-Key header), not by JWT.
+        - { path: ^/api/certificate-downloads, roles: PUBLIC_ACCESS }
         - { path: ^/api/login$, roles: PUBLIC_ACCESS }
         - { path: ^/api/docs, roles: PUBLIC_ACCESS }
         - { path: ^/api, roles: ROLE_USER }

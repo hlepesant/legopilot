@@ -20,6 +20,7 @@ use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Validator\Constraints as Assert;
+use Symfony\Component\Validator\Context\ExecutionContextInterface;
 
 /**
  * Maps the `acme_accounts` table: ACME accounts per organization
@@ -51,6 +52,7 @@ class AcmeAccount
     public const STATUS_PENDING = 'pending';
     public const STATUS_READY = 'ready';
     public const STATUS_ERROR = 'error';
+    public const STATUS_UNREGISTERED = 'unregistered';
 
     #[ORM\Id]
     #[ORM\GeneratedValue(strategy: 'IDENTITY')]
@@ -110,6 +112,36 @@ class AcmeAccount
     #[ORM\Column(name: 'account_key', type: Types::TEXT, nullable: true)]
     private ?string $accountKey = null;
 
+    /**
+     * External Account Binding key identifier (null unless the server
+     * requires EAB or credentials were supplied at registration).
+     */
+    #[ORM\Column(name: 'eab_kid', type: Types::TEXT, nullable: true)]
+    #[Assert\Length(max: 255)]
+    #[Groups(['acme_account:read', 'acme_account:write'])]
+    private ?string $eabKid = null;
+
+    /**
+     * EAB HMAC key, encrypted at rest (libsodium secretbox, raw bytes
+     * in the `eab_hmac` column; written by the Python worker at
+     * registration). Deliberately not exposed by the API.
+     *
+     * @var string|null raw ciphertext bytes (Doctrine hydrates BLOB columns
+     * as a stream resource, hence the untyped property)
+     */
+    #[ORM\Column(name: 'eab_hmac', type: Types::BLOB, nullable: true)]
+    private $eabHmacEncrypted = null;
+
+    /**
+     * Plain EAB HMAC key as submitted by the creation form (transient,
+     * never persisted as-is nor serialized back): the registration
+     * processor forwards it to the worker, which passes it to
+     * `lego accounts register --eab` and stores it encrypted above.
+     */
+    #[Groups(['acme_account:write'])]
+    #[Assert\Length(max: 1024)]
+    private ?string $eabHmac = null;
+
     #[ORM\Column(name: 'created_at', type: TimestampTzImmutableType::NAME, options: ['default' => 'now()'])]
     #[Groups(['acme_account:read'])]
     private \DateTimeImmutable $createdAt;
@@ -126,6 +158,34 @@ class AcmeAccount
     public function __construct()
     {
         $this->createdAt = new \DateTimeImmutable();
+    }
+
+    #[Assert\Callback]
+    public function validateEab(ExecutionContextInterface $context): void
+    {
+        $hasKid = null !== $this->eabKid && '' !== trim($this->eabKid);
+        $hasHmac = null !== $this->eabHmac && '' !== trim($this->eabHmac);
+
+        if (null !== $this->server?->isEab()) {
+            if (!$hasKid) {
+                $context->buildViolation('This server requires an EAB key identifier (eabKid).')
+                    ->atPath('eabKid')
+                    ->addViolation();
+            }
+            if (!$hasHmac) {
+                $context->buildViolation('This server requires an EAB HMAC key (eabHmac).')
+                    ->atPath('eabHmac')
+                    ->addViolation();
+            }
+
+            return;
+        }
+
+        if ($hasKid xor $hasHmac) {
+            $context->buildViolation('EAB credentials require both eabKid and eabHmac.')
+                ->atPath($hasKid ? 'eabHmac' : 'eabKid')
+                ->addViolation();
+        }
     }
 
     public function getId(): ?int
@@ -231,6 +291,46 @@ class AcmeAccount
     public function setAccountKey(?string $accountKey): static
     {
         $this->accountKey = $accountKey;
+
+        return $this;
+    }
+
+    public function getEabKid(): ?string
+    {
+        return $this->eabKid;
+    }
+
+    public function setEabKid(?string $eabKid): static
+    {
+        $this->eabKid = $eabKid;
+
+        return $this;
+    }
+
+    public function getEabHmac(): ?string
+    {
+        return $this->eabHmac;
+    }
+
+    public function setEabHmac(?string $eabHmac): static
+    {
+        $this->eabHmac = $eabHmac;
+
+        return $this;
+    }
+
+    public function getEabHmacEncrypted(): ?string
+    {
+        if (\is_resource($this->eabHmacEncrypted)) {
+            $this->eabHmacEncrypted = stream_get_contents($this->eabHmacEncrypted);
+        }
+
+        return $this->eabHmacEncrypted;
+    }
+
+    public function setEabHmacEncrypted(?string $eabHmacEncrypted): static
+    {
+        $this->eabHmacEncrypted = $eabHmacEncrypted;
 
         return $this;
     }

@@ -37,6 +37,18 @@ acme_accounts_rollover_key:
     requirements:
         id: '\d+'
 
+acme_accounts_import:
+    path: /api/acme_accounts/import
+    controller: App\Controller\AcmeAccountController::import
+    methods: [POST]
+
+acme_accounts_recover:
+    path: /api/acme_accounts/{id}/recover
+    controller: App\Controller\AcmeAccountController::recover
+    methods: [POST]
+    requirements:
+        id: '\d+'
+
 acme_accounts_download:
     path: /api/acme_accounts/{id}/download
     controller: App\Controller\AcmeAccountController::download
@@ -63,6 +75,13 @@ certificates_revoke:
     path: /api/certificates/{id}/revoke
     controller: App\Controller\CertificateController::revoke
     methods: [POST]
+    requirements:
+        id: '\d+'
+
+certificate_downloads:
+    path: /api/certificate-downloads/{id}
+    controller: App\Controller\CertificateDownloadController::download
+    methods: [GET]
     requirements:
         id: '\d+'
 

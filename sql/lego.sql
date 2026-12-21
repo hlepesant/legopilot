@@ -103,28 +103,30 @@ CREATE TABLE IF NOT EXISTS acme_servers (
   shortcode     varchar NOT NULL UNIQUE,
   directory_url text,
   directory_api text,
-  status        varchar(10) NOT NULL DEFAULT 'disable'
+  status        varchar(10) NOT NULL DEFAULT 'disable',
+  eab           boolean NOT NULL DEFAULT false  -- EAB requis à l'enregistrement (meta.externalAccountRequired)
 );
 
 -- Directory URLs relevées dans https://go-acme.github.io/lego/advanced/caservers/
 -- directory_api : partie hôte de la Directory URL.
-INSERT INTO acme_servers (shortcode, directory_url, directory_api) VALUES
-  ('actalis', 'https://acme-api.actalis.com/acme/directory', 'acme-api.actalis.com'),
-  ('digicert', 'https://one.digicert.com/mpki/api/v1/acme/v2/directory', 'one.digicert.com'),
-  ('freessl', 'https://acmepro.freessl.cn/v2/DV', 'acmepro.freessl.cn'),
-  ('globalsign', 'https://emea.acme.atlas.globalsign.com/directory', 'emea.acme.atlas.globalsign.com'),
-  ('googletrust', 'https://dv.acme-v02.api.pki.goog/directory', 'dv.acme-v02.api.pki.goog'),
-  ('googletrust-staging', 'https://dv.acme-v02.test-api.pki.goog/directory', 'dv.acme-v02.test-api.pki.goog'),
-  ('letsencrypt', 'https://acme-v02.api.letsencrypt.org/directory', 'acme-v02.api.letsencrypt.org'),
-  ('letsencrypt-staging', 'https://acme-staging-v02.api.letsencrypt.org/directory', 'acme-staging-v02.api.letsencrypt.org'),
-  ('litessl', 'https://acme.litessl.com/acme/v2/directory', 'acme.litessl.com'),
-  ('peeringhub', 'https://stica.peeringhub.io/acme', 'stica.peeringhub.io'),
-  ('sslcomecc', 'https://acme.ssl.com/sslcom-dv-ecc', 'acme.ssl.com'),
-  ('sslcomrsa', 'https://acme.ssl.com/sslcom-dv-rsa', 'acme.ssl.com'),
-  ('sectigo', 'https://acme.sectigo.com/v2/DV', 'acme.sectigo.com'),
-  ('sectigoev', 'https://acme.sectigo.com/v2/EV', 'acme.sectigo.com'),
-  ('sectigoov', 'https://acme.sectigo.com/v2/OV', 'acme.sectigo.com'),
-  ('zerossl', 'https://acme.zerossl.com/v2/DV90', 'acme.zerossl.com')
+-- eab : meta.externalAccountRequired du directory de la CA.
+INSERT INTO acme_servers (shortcode, directory_url, directory_api, eab) VALUES
+  ('actalis', 'https://acme-api.actalis.com/acme/directory', 'acme-api.actalis.com', true),
+  ('digicert', 'https://one.digicert.com/mpki/api/v1/acme/v2/directory', 'one.digicert.com', true),
+  ('freessl', 'https://acmepro.freessl.cn/v2/DV', 'acmepro.freessl.cn', true),
+  ('globalsign', 'https://emea.acme.atlas.globalsign.com/directory', 'emea.acme.atlas.globalsign.com', true),
+  ('googletrust', 'https://dv.acme-v02.api.pki.goog/directory', 'dv.acme-v02.api.pki.goog', true),
+  ('googletrust-staging', 'https://dv.acme-v02.test-api.pki.goog/directory', 'dv.acme-v02.test-api.pki.goog', true),
+  ('letsencrypt', 'https://acme-v02.api.letsencrypt.org/directory', 'acme-v02.api.letsencrypt.org', false),
+  ('letsencrypt-staging', 'https://acme-staging-v02.api.letsencrypt.org/directory', 'acme-staging-v02.api.letsencrypt.org', false),
+  ('litessl', 'https://acme.litessl.com/acme/v2/directory', 'acme.litessl.com', true),
+  ('peeringhub', 'https://stica.peeringhub.io/acme', 'stica.peeringhub.io', false),
+  ('sslcomecc', 'https://acme.ssl.com/sslcom-dv-ecc', 'acme.ssl.com', false),
+  ('sslcomrsa', 'https://acme.ssl.com/sslcom-dv-rsa', 'acme.ssl.com', false),
+  ('sectigo', 'https://acme.sectigo.com/v2/DV', 'acme.sectigo.com', true),
+  ('sectigoev', 'https://acme.sectigo.com/v2/EV', 'acme.sectigo.com', true),
+  ('sectigoov', 'https://acme.sectigo.com/v2/OV', 'acme.sectigo.com', true),
+  ('zerossl', 'https://acme.zerossl.com/v2/DV90', 'acme.zerossl.com', true)
 ON CONFLICT (shortcode) DO NOTHING;
 
 -- Comptes ACME : correspondance email / acceptation des conditions générales.
@@ -138,6 +140,8 @@ CREATE TABLE IF NOT EXISTS acme_accounts (
   status         varchar(20) NOT NULL DEFAULT 'pending',
   account_json   json,                    -- données du compte au format JSON
   account_key    text,                    -- clé du compte (matériel sensible)
+  eab_kid        text,                    -- identifiant EAB (si le serveur l'exige)
+  eab_hmac       bytea,                   -- HMAC EAB chiffré (secretbox, comme les secrets des providers)
   created_at     timestamptz NOT NULL DEFAULT now(),
   updated_at     timestamptz              -- horodatage du dernier rollover de clé (null tant qu'aucun rollover)
 );
@@ -191,6 +195,49 @@ CREATE TABLE IF NOT EXISTS acme_certificates (
 );
 CREATE INDEX IF NOT EXISTS acme_certificates_expires_at_idx ON acme_certificates (expires_at) WHERE status = 'valid';
 CREATE INDEX IF NOT EXISTS acme_certificates_certificate_request_id_idx ON acme_certificates (certificate_request_id);
+
+-- Clés API d'organisation (téléchargement cURL de certificats) et leurs
+-- liaisons aux demandes autorisées. UNIQUE (id, organization_id) sur les
+-- demandes : cible des FK composites de la table de liaison.
+DO $$
+BEGIN
+    ALTER TABLE acme_certificate_requests
+        ADD CONSTRAINT acme_certificate_requests_id_organization_id_key
+        UNIQUE (id, organization_id);
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+CREATE TABLE IF NOT EXISTS api_keys (
+  id              integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  organization_id integer     NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  created_by_id   integer     REFERENCES users (id) ON DELETE SET NULL,
+  name            text        NOT NULL,
+  key_hash        text        NOT NULL UNIQUE,
+  status          varchar(10) NOT NULL DEFAULT 'disable'
+                    CHECK (status IN ('enable', 'disable')),
+  expires_at      timestamptz,          -- null = pas d'expiration
+  last_used_at    timestamptz,          -- mis à jour à chaque téléchargement réussi
+  counter         integer     NOT NULL DEFAULT 0,
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz,
+  UNIQUE (id, organization_id)
+);
+CREATE INDEX IF NOT EXISTS api_keys_organization_id_idx ON api_keys (organization_id);
+
+CREATE TABLE IF NOT EXISTS api_key_certificate_requests (
+  id                      integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  api_key_id              integer NOT NULL,
+  certificate_request_id  integer NOT NULL,
+  organization_id         integer NOT NULL,
+  created_at              timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (api_key_id, certificate_request_id),
+  FOREIGN KEY (api_key_id, organization_id)
+    REFERENCES api_keys (id, organization_id) ON DELETE CASCADE,
+  FOREIGN KEY (certificate_request_id, organization_id)
+    REFERENCES acme_certificate_requests (id, organization_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS api_key_certificate_requests_request_idx
+  ON api_key_certificate_requests (certificate_request_id);
 
 -- ---------------------------------------------------------------------------
 -- Données initiales (références par nom, pas par id)

@@ -38,6 +38,8 @@ final readonly class AcmeAccountRegistrationResponse
         public string $createdAt,
         #[Groups(['acme_account:read'])]
         public ?string $updatedAt,
+        #[Groups(['acme_account:read'])]
+        public ?string $eabKid,
     ) {
     }
 
@@ -61,6 +63,7 @@ final readonly class AcmeAccountRegistrationResponse
             status: $account->getStatus(),
             createdAt: $account->getCreatedAt()->format(\DATE_ATOM),
             updatedAt: $account->getUpdatedAt()?->format(\DATE_ATOM),
+            eabKid: $account->getEabKid(),
         );
     }
 }

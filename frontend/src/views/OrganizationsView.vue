@@ -132,6 +132,11 @@ onMounted(load)
               :to="{ name: 'organization-certificate-request', params: { id: organization.id } }"
             >Certificates</RouterLink>
             &nbsp; | &nbsp;
+            <RouterLink
+              class="btn btn-small"
+              :to="{ name: 'organization-tokens', params: { id: organization.id } }"
+            >Token</RouterLink>
+            &nbsp; | &nbsp;
             <button
               class="btn btn-small btn-danger"
               :disabled="usedById[organization.id]?.used !== false || deletingId === organization.id"

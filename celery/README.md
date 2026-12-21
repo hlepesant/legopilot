@@ -7,6 +7,12 @@ Ce répertoire contient le code Python du **worker Celery unique**
   et le consumer-step qui convertit les messages bruts Symfony en tâches ;
 - `account_registration.py` : logique d'enregistrement d'un compte ACME
   (lookup catalogue, commande lego, lecture JSON/clé, insertion) ;
+- `account_deletion.py` : suppression définitive d'un compte désinscrit
+  (fichiers `.lego/accounts` puis ligne en base) ;
+- `account_import.py` : import d'un compte existant depuis une clé
+  privée fournie (restauration du fichier clé + `lego accounts recover`) ;
+- `account_recovery.py` : restauration de la clé privée depuis la base +
+  `lego accounts recover` ;
 - `account_unregistration.py` : désinscription d'un compte ACME lego
   (`lego accounts unregister`, suppression de la ligne en cas de succès) ;
 - `account_key_rollover.py` : changement de clé privée d'un compte
@@ -35,7 +41,10 @@ queue interne `celery`, puis acquitte le message brut :
 | Queue RabbitMQ            | Tâche Celery                        | Traitement |
 |---------------------------|-------------------------------------|------------|
 | `acme_accounts`           | `tasks.register_acme_account`       | Enregistrement lego + insertion en base |
-| `acme_accounts_to_unregister` | `tasks.unregister_acme_account` | Désinscription lego du compte + suppression en base |
+| `acme_accounts_to_unregister` | `tasks.unregister_acme_account` | Désinscription lego du compte, suppression de la ligne en cas de succès |
+| `acme_accounts_to_recover` | `tasks.recover_acme_account` | restauration de la clé + `lego accounts recover`, statut `ready` |
+| `acme_accounts_to_import` | `tasks.import_acme_account` | import d'un compte existant par sa clé privée (`lego accounts recover`), ligne insérée `ready`/`error` |
+| `acme_accounts_to_delete` | `tasks.delete_acme_account_files` | suppression définitive (fichiers puis ligne en base) |
 | `acme_accounts_to_rollover` | `tasks.rollover_acme_account_key` | Changement de clé privée du compte + stockage en base |
 | `acme_certificate_requests` | `tasks.acme_certificate_requests` | Création lego d'un certificat + insertion en base |
 | `acme_certificates_to_revoke` | `tasks.revoke_certificate`   | Révocation lego d'un certificat + statut `revoked` |
@@ -92,7 +101,10 @@ La tâche `tasks.register_acme_account` (`account_registration.py`) :
 
    `--accept-tos` n'est passé que si le formulaire a accepté les TOS ;
    sinon, l'enregistrement est impossible, la commande n'est pas exécutée
-   et rien n'est inséré. Le binaire (`LEGO_BINARY`, défaut `lego`) est
+   et rien n'est inséré. Si des credentials EAB (`eabKid`/`eabHmac`) sont
+   présents dans le message, `--eab --eab.kid … --eab.hmac …` est ajouté
+   (HMAC court-circuité dans les logs) et le HMAC est stocké **chiffré**
+   dans `acme_accounts.eab_hmac`. Le binaire (`LEGO_BINARY`, défaut `lego`) est
    limité par `LEGO_TIMEOUT_SECONDS` (défaut 120 s par tentative). En cas
    d'échec (code de retour non nul, délai dépassé, binaire absent), la
    commande est retentée jusqu'à `LEGO_MAX_ATTEMPTS` exécutions au total
@@ -148,11 +160,69 @@ Lego désactive le compte chez la CA et archive ses fichiers dans
 `LEGO_RETRY_DELAY_SECONDS`) :
 
 - **succès** (ou compte déjà désactivé signalé par la CA) : la ligne
-  `acme_accounts` est supprimée ;
+  `acme_accounts` est **supprimée** ;
 - **échec** : la ligne est conservée avec le statut `error`, et la
-  suppression peut être relancée depuis la page des comptes.
+  désinscription peut être relancée depuis la page des comptes.
 
 Un compte déjà absent de la base est un succès immédiat (idempotent).
+
+## Récupération et suppression définitive d'un compte désinscrit
+
+Sur un compte `unregistered` (ligne héritée, conservée par un ancien
+comportement), la seule action proposée dans la liste est **Delete** ;
+le recover reste disponible via l'API :
+
+- **Recover** (`POST /api/acme_accounts/{id}/recover`, queue
+  `acme_accounts_to_recover`, tâche `tasks.recover_acme_account`,
+  module `account_recovery.py`) : la clé privée stockée en base est
+  restaurée dans
+  `<LEGO_PATH>/accounts/<directory_api>/<email>/<email>.key` (mode
+  `0600`), puis le worker exécute `lego accounts recover` en répondant
+  `y` au prompt :
+
+  ```text
+  lego accounts recover --account-id <email> --email <email>
+      --server <directory_url ou shortcode>
+      --key-type <type de clé du compte>
+      --private-key <chemin de la clé restaurée> --path <LEGO_PATH>
+  ```
+
+  En cas de succès, les données du compte relues sur le disque sont
+  stockées en base et le statut repasse à `ready` (PENDING pendant
+  l'opération côté API). En cas d'échec après toutes les tentatives,
+  le statut est restauré à `unregistered`. Attention : un compte
+  désactivé chez la CA (via `unregister`) ne peut pas être « réactivé »
+  par recover chez Let's Encrypt (`403 … is deactivated`) — recover
+  sert aux comptes encore actifs dont les fichiers ont été perdus.
+
+- **Delete** (`DELETE /api/acme_accounts/{id}` sur un compte
+  `unregistered`, queue `acme_accounts_to_delete`, tâche
+  `tasks.delete_acme_account_files`, module `account_deletion.py`) :
+  suppression définitive — les fichiers du compte sous
+  `<LEGO_PATH>/accounts/<directory_api>/<email>/` sont supprimés
+  (tolérance aux fichiers absents, suppression idempotente), puis la
+  ligne `acme_accounts` est supprimée. Le refus `409` pour un compte
+  utilisé par une demande s'applique aux deux actions.
+
+## Import d'un compte ACME
+
+Le bouton **Import account** de la page des comptes d'une organisation
+ouvre un formulaire (email, serveur activé, type de clé activé, clé privée
+PEM collée). La soumission publie
+`{"organizationId": ..., "keyTypeId": ..., "serverId": ..., "email": ...,
+"privateKey": ...}` sur la queue `acme_accounts_to_import` sans rien
+persister (modèle de l'enregistrement). La tâche
+`tasks.import_acme_account` (`account_import.py`) écrit la clé dans
+`<LEGO_PATH>/accounts/<directory_api>/<email>/<email>.key` (mode `0600`),
+exécute `lego accounts recover` avec ce fichier (prompt confirmé sur
+stdin, mêmes tentatives que l'enregistrement), relit les fichiers du compte
+sauvegardés par lego et insère la ligne (`ready`, ou `error` si toutes les
+tentatives échouent). La clé privée n'est jamais journalisée.
+
+`recover` **résout** un compte existant par sa clé (only-return-existing) :
+une clé inconnue de la CA échoue (`accountDoesNotExist`) et donne une ligne
+en `error` — l'import vise les comptes déjà enregistrés auprès du serveur
+choisi.
 
 ## Création des certificats
 

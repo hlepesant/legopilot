@@ -27,6 +27,7 @@ Environment variables:
   ``<LEGO_PATH>/accounts/...`` after registration)
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -37,6 +38,7 @@ from typing import Any
 
 import psycopg
 from kombu import Connection as KombuConnection
+from nacl.secret import SecretBox
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -92,8 +94,8 @@ SELECT
 # row just inserted (RETURNING CTE), without referencing its key.
 INSERT_AND_RETURN_ACCOUNT_SQL = """
 WITH inserted AS (
-    INSERT INTO acme_accounts (organization_id, key_type_id, server_id, email, accepttos, status, account_json, account_key)
-    VALUES (%(organization_id)s, %(key_type_id)s, %(server_id)s, %(email)s, %(accepttos)s, %(status)s, %(account_json)s, %(account_key)s)
+    INSERT INTO acme_accounts (organization_id, key_type_id, server_id, email, accepttos, status, account_json, account_key, eab_kid, eab_hmac)
+    VALUES (%(organization_id)s, %(key_type_id)s, %(server_id)s, %(email)s, %(accepttos)s, %(status)s, %(account_json)s, %(account_key)s, %(eab_kid)s, %(eab_hmac)s)
     RETURNING organization_id, key_type_id, server_id, email, accepttos, status, created_at
 )
 SELECT
@@ -160,6 +162,19 @@ def validate_registration(payload: Any) -> dict[str, Any]:
         raise ValueError(f"acceptTos: boolean not found in {payload!r}")
     registration["acceptTos"] = accept_tos
 
+    # Optional EAB credentials: both or neither.
+    eab_kid = payload.get("eabKid")
+    eab_hmac = payload.get("eabHmac")
+    if eab_kid is not None and (not isinstance(eab_kid, str) or not eab_kid.strip()):
+        raise ValueError(f"Invalid eabKid in message: {payload!r}")
+    if eab_hmac is not None and (not isinstance(eab_hmac, str) or not eab_hmac.strip()):
+        raise ValueError(f"Invalid eabHmac in message: {payload!r}")
+    if (eab_kid is None) != (eab_hmac is None):
+        raise ValueError(f"EAB credentials must both be present: {payload!r}")
+    if eab_kid is not None:
+        registration["eabKid"] = eab_kid.strip()
+        registration["eabHmac"] = eab_hmac.strip()
+
     return registration
 
 
@@ -198,8 +213,30 @@ def lookup_catalog(registration: dict[str, Any]) -> dict[str, Any]:
     return catalog
 
 
+def encrypt_eab_hmac(plaintext: str) -> bytes:
+    """Encrypt an EAB HMAC key for storage (libsodium secretbox).
+
+    Same format as the PHP ``SecretValueEncryptor``: key is SHA-256 of
+    ``APP_ENCRYPTION_KEY``, stored value is nonce (24 bytes, generated
+    by PyNaCl's ``encrypt``) followed by MAC + ciphertext.
+    """
+    material = os.getenv("APP_ENCRYPTION_KEY", "")
+    if not material.strip():
+        raise PermanentRegistrationError(
+            "APP_ENCRYPTION_KEY is not configured: cannot store the EAB HMAC key"
+        )
+    key = hashlib.sha256(material.encode("utf-8")).digest()
+    return SecretBox(key).encrypt(plaintext.encode("utf-8"))
+
+
 def register_account(
-    *, email: str, key_type: str, server_shortcode: str, accept_tos: bool
+    *,
+    email: str,
+    key_type: str,
+    server_shortcode: str,
+    accept_tos: bool,
+    eab_kid: str | None = None,
+    eab_hmac: str | None = None,
 ) -> bool:
     """Run ``lego accounts register`` for the account to create.
 
@@ -232,10 +269,17 @@ def register_account(
         "--key-type", key_type,
         "--server", server_shortcode,
     ]
+    if eab_kid is not None and eab_hmac is not None:
+        command += ["--eab", "--eab.kid", eab_kid, "--eab.hmac", eab_hmac]
+
+    # The command is logged for diagnosis: redact the EAB HMAC value.
+    display_command = list(command)
+    if "--eab.hmac" in display_command:
+        display_command[display_command.index("--eab.hmac") + 1] = "***"
 
     for attempt in range(1, max_attempts + 1):
         print(
-            f"Executing (attempt {attempt}/{max_attempts}): {' '.join(command)}",
+            f"Executing (attempt {attempt}/{max_attempts}): {' '.join(display_command)}",
             flush=True,
         )
 
@@ -374,6 +418,8 @@ def insert_account(
     status: str,
     account_json: dict[str, Any] | None = None,
     account_key: str | None = None,
+    eab_kid: str | None = None,
+    eab_hmac_encrypted: bytes | None = None,
 ) -> dict[str, Any]:
     """Insert the ``acme_accounts`` row and return the created account, joined.
 
@@ -397,6 +443,8 @@ def insert_account(
         "status": status,
         "account_json": Jsonb(account_json) if account_json is not None else None,
         "account_key": account_key,
+        "eab_kid": eab_kid,
+        "eab_hmac": psycopg.Binary(eab_hmac_encrypted) if eab_hmac_encrypted is not None else None,
     }
 
     with psycopg.connect(DATABASE_URL) as connection:
@@ -416,8 +464,11 @@ def display_account(account: dict[str, Any]) -> None:
         print(f"    {key}: {value}", flush=True)
 
 
-def discard_pending_copy(correlation_id: str | None) -> None:
-    """Remove this registration's visibility copy from the pending queue.
+def discard_pending_copy(
+    correlation_id: str | None,
+    queue: str = PENDING_VISIBILITY_QUEUE,
+) -> None:
+    """Remove this request's visibility copy from a pending queue.
 
     The bridge publishes a copy of each raw registration message to
     ``acme_accounts_pending`` so the pending-accounts endpoint can keep
@@ -426,7 +477,9 @@ def discard_pending_copy(correlation_id: str | None) -> None:
     hence invisible to management peeks — while executing). On terminal
     completion the task calls this to delete its copy, leaving the others
     untouched (requeued). Best effort: failures only leave an orphan copy
-    visible in the pending list, they never fail the task.
+    visible in the pending list, they never fail the task. The ``queue``
+    parameter also serves the import visibility queue
+    (``acme_accounts_import_pending``, see ``account_import.py``).
     """
     if not correlation_id:
         return
@@ -436,12 +489,12 @@ def discard_pending_copy(correlation_id: str | None) -> None:
         with KombuConnection(broker_url) as connection:
             channel = connection.channel()
             declared = channel.queue_declare(
-                queue=PENDING_VISIBILITY_QUEUE, passive=True
+                queue=queue, passive=True
             )
             to_requeue: list[int] = []
             for _ in range(declared.message_count):
                 message = channel.basic_get(
-                    queue=PENDING_VISIBILITY_QUEUE, no_ack=False
+                    queue=queue, no_ack=False
                 )
                 if message is None:
                     break
@@ -483,12 +536,21 @@ def process_registration(payload: Any) -> dict[str, Any]:
     """
     registration = validate_registration(payload)
 
+    eab_kid = registration.get("eabKid")
+    eab_hmac = registration.get("eabHmac")
+    if eab_hmac is not None and not os.getenv("APP_ENCRYPTION_KEY", "").strip():
+        raise PermanentRegistrationError(
+            "APP_ENCRYPTION_KEY is not configured: cannot store the EAB HMAC key"
+        )
+
     catalog = lookup_catalog(registration)
     registered = register_account(
         email=registration["email"],
         key_type=catalog["key_type"],
         server_shortcode=catalog["server_shortcode"],
         accept_tos=registration["acceptTos"],
+        eab_kid=eab_kid,
+        eab_hmac=eab_hmac,
     )
 
     try:
@@ -513,6 +575,10 @@ def process_registration(payload: Any) -> dict[str, Any]:
             status="ready" if registered else "error",
             account_json=account_json,
             account_key=account_key,
+            eab_kid=eab_kid,
+            eab_hmac_encrypted=(
+                encrypt_eab_hmac(eab_hmac) if eab_hmac is not None else None
+            ),
         )
     except psycopg.errors.IntegrityError as exc:
         raise PermanentRegistrationError(

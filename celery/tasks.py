@@ -12,6 +12,9 @@ RabbitMQ queue               Celery task
 ``acme_accounts``            ``tasks.register_acme_account``
 ``acme_accounts_to_unregister``  ``tasks.unregister_acme_account``
 ``acme_accounts_to_rollover``  ``tasks.rollover_acme_account_key``
+``acme_accounts_to_recover``  ``tasks.recover_acme_account``
+``acme_accounts_to_import``  ``tasks.import_acme_account``
+``acme_accounts_to_delete``  ``tasks.delete_acme_account_files``
 ``acme_certificate_requests``  ``tasks.acme_certificate_requests``
 ``acme_certificates_to_revoke``  ``tasks.revoke_certificate``
 ``acme_certificates_to_renew``  ``tasks.renew_certificate``
@@ -36,11 +39,29 @@ try:  # Celery >= 5.4
 except ImportError:  # pragma: no cover - anciens Celery
     from celery.worker.consumer import ConsumerStep
 
+from account_deletion import (
+    AccountDeletionError,
+    process_delete_request,
+    validate_delete_request,
+)
+from account_import import (
+    PermanentImportError,
+    TransientImportError,
+    discard_pending_copy as discard_import_pending_copy,
+    process_import,
+    validate_import,
+)
 from account_key_rollover import (
     PermanentRolloverError,
     TransientRolloverError,
     process_rollover,
     validate_rollover,
+)
+from account_recovery import (
+    PermanentRecoveryError,
+    TransientRecoveryError,
+    process_recovery,
+    validate_recovery,
 )
 from account_unregistration import (
     process_unregistration,
@@ -140,6 +161,71 @@ def rollover_acme_account_key(self, data: dict[str, Any]) -> dict[str, Any]:
         raise self.retry(
             exc=exc, countdown=_retry_countdown(), max_retries=None
         )
+
+
+@app.task(name="tasks.import_acme_account", bind=True)
+def import_acme_account(
+    self, data: dict[str, Any], correlation_id: str | None = None
+) -> dict[str, Any]:
+    """Import an account from a private key via lego accounts recover.
+
+    Permanent failures (unknown catalogue, FK rejection) are returned
+    as ``{"status": "rejected", ...}`` without retry; transient
+    failures (account files missing after a successful recover,
+    database error) are retried after the configured delay. Lego
+    failures after all attempts insert the account with status
+    ``error`` (registration-style). The visibility copy is discarded
+    on every terminal outcome.
+    """
+    try:
+        result = process_import(data)
+    except PermanentImportError as exc:
+        print(f"Account import impossible, giving up: {exc}", flush=True)
+        discard_import_pending_copy(correlation_id)
+        return {"status": "rejected", "reason": str(exc)}
+    except (TransientImportError, psycopg.Error) as exc:
+        raise self.retry(
+            exc=exc, countdown=_retry_countdown(), max_retries=None
+        )
+    discard_import_pending_copy(correlation_id)
+    return result
+
+
+@app.task(name="tasks.recover_acme_account", bind=True)
+def recover_acme_account(self, data: dict[str, Any]) -> dict[str, Any]:
+    """Recover an unregistered account from its stored private key.
+
+    Restores the key file, runs `lego accounts recover`, then stores
+    the refreshed account data (status back to ``ready``). Permanent
+    failures are returned as ``{"status": "rejected", ...}``; transient
+    failures are retried after the configured delay. Lego failures
+    after all attempts restore the ``unregistered`` status.
+    """
+    try:
+        return process_recovery(data)
+    except PermanentRecoveryError as exc:
+        print(f"Account recovery impossible, giving up: {exc}", flush=True)
+        return {"status": "rejected", "reason": str(exc)}
+    except (TransientRecoveryError, psycopg.Error) as exc:
+        raise self.retry(
+            exc=exc, countdown=_retry_countdown(), max_retries=None
+        )
+
+
+@app.task(name="tasks.delete_acme_account_files", bind=True)
+def delete_acme_account_files(self, request: dict[str, Any]) -> dict[str, Any]:
+    """Permanently delete an unregistered account's files, then its row.
+
+    File deletion failures and database errors are retried after the
+    configured delay; missing files are tolerated (idempotent).
+    """
+    try:
+        deleted = process_delete_request(request)
+    except (AccountDeletionError, psycopg.Error) as exc:
+        raise self.retry(
+            exc=exc, countdown=_retry_countdown(), max_retries=None
+        )
+    return {"email": request.get("email"), "deleted": deleted}
 
 
 @app.task(name="tasks.unregister_acme_account", bind=True)
@@ -288,6 +374,45 @@ class SymfonyBridgeStep(ConsumerStep):
             Consumer(
                 channel,
                 queues=[Queue(
+                    "acme_accounts_to_recover",
+                    Exchange("acme_accounts_to_recover", type="fanout"),
+                    routing_key="",
+                    durable=True,
+                )],
+                on_message=self._on_recovery_message,
+                on_decode_error=self._on_decode_error,
+                accept=["json"],
+                prefetch_count=1,
+            ),
+            Consumer(
+                channel,
+                queues=[Queue(
+                    "acme_accounts_to_import",
+                    Exchange("acme_accounts_to_import", type="fanout"),
+                    routing_key="",
+                    durable=True,
+                )],
+                on_message=self._on_import_message,
+                on_decode_error=self._on_decode_error,
+                accept=["json"],
+                prefetch_count=1,
+            ),
+            Consumer(
+                channel,
+                queues=[Queue(
+                    "acme_accounts_to_delete",
+                    Exchange("acme_accounts_to_delete", type="fanout"),
+                    routing_key="",
+                    durable=True,
+                )],
+                on_message=self._on_account_deletion_message,
+                on_decode_error=self._on_decode_error,
+                accept=["json"],
+                prefetch_count=1,
+            ),
+            Consumer(
+                channel,
+                queues=[Queue(
                     "acme_certificate_requests",
                     Exchange("acme_certificate_requests", type="fanout"),
                     routing_key="",
@@ -357,6 +482,24 @@ class SymfonyBridgeStep(ConsumerStep):
             message, validate_rollover,
         )
 
+    def _on_recovery_message(self, message) -> None:
+        self._forward(
+            "tasks.recover_acme_account", "acme_accounts_to_recover",
+            message, validate_recovery,
+        )
+
+    def _on_import_message(self, message) -> None:
+        self._forward(
+            "tasks.import_acme_account", "acme_accounts_to_import",
+            message, validate_import,
+        )
+
+    def _on_account_deletion_message(self, message) -> None:
+        self._forward(
+            "tasks.delete_acme_account_files", "acme_accounts_to_delete",
+            message, validate_delete_request,
+        )
+
     def _on_certificate_message(self, message) -> None:
         self._forward(
             "tasks.acme_certificate_requests", "acme_certificate_requests",
@@ -424,15 +567,24 @@ class SymfonyBridgeStep(ConsumerStep):
             message.reject(requeue=True)
             return
 
-        # Registration requests get a visibility copy in the
-        # acme_accounts_pending queue: the raw message is acknowledged
-        # right away and the Celery task message becomes unacked while
-        # running (invisible to management peeks), so this copy — removed
-        # by the task on completion — is what the pending-accounts
-        # endpoint reads to keep the account displayed as "(queue)".
-        correlation_id = (
-            uuid.uuid4().hex if task_name == "tasks.register_acme_account" else None
-        )
+        # Registration and import requests get a visibility copy in a
+        # pending queue (acme_accounts_pending / acme_accounts_import_pending):
+        # the raw message is acknowledged right away and the Celery task
+        # message becomes unacked while running (invisible to management
+        # peeks), so this copy — removed by the task on completion — is
+        # what the pending-accounts endpoint reads to keep the account
+        # displayed as "(queue)"/"pending (import)". Import copies are
+        # sanitized: the private key never enters the visibility queue.
+        visibility_copy: tuple[str, str, dict[str, Any]] | None = None
+        if task_name == "tasks.register_acme_account":
+            visibility_copy = ("acme_accounts_pending", "registration", validated)
+        elif task_name == "tasks.import_acme_account":
+            visibility_copy = (
+                "acme_accounts_import_pending",
+                "import",
+                {k: v for k, v in validated.items() if k != "privateKey"},
+            )
+        correlation_id = uuid.uuid4().hex if visibility_copy else None
 
         try:
             if correlation_id:
@@ -452,17 +604,26 @@ class SymfonyBridgeStep(ConsumerStep):
             message.reject(requeue=True)
             return
 
-        if correlation_id:
+        if correlation_id and visibility_copy:
+            copy_queue, copy_key, copy_payload = visibility_copy
             try:
                 with app.producer_or_acquire() as producer:
+                    # The visibility queue has no consumer/transport of
+                    # its own: declare and bind it explicitly, otherwise
+                    # the fanout copy is dropped (no bound queue).
+                    bound_queue = Queue(
+                        copy_queue,
+                        Exchange(copy_queue, type="fanout"),
+                        routing_key="",
+                        durable=True,
+                    ).bind(producer.channel)
+                    bound_queue.declare()
                     producer.publish(
                         {
                             "correlation_id": correlation_id,
-                            "registration": validated,
+                            copy_key: copy_payload,
                         },
-                        exchange=Exchange(
-                            "acme_accounts_pending", type="fanout"
-                        ),
+                        exchange=bound_queue.exchange,
                         routing_key="",
                         serializer="json",
                         delivery_mode=2,

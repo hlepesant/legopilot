@@ -1,6 +1,9 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { defaultRoute, isAdmin, isAuthenticated } from './auth'
 import AccountCreateView from './views/AccountCreateView.vue'
+import AccountImportView from './views/AccountImportView.vue'
+import ApiKeyCreateView from './views/ApiKeyCreateView.vue'
+import ApiKeysView from './views/ApiKeysView.vue'
 import AccountsView from './views/AccountsView.vue'
 import AdministrationView from './views/AdministrationView.vue'
 import CertificateRequestCreateView from './views/CertificateRequestCreateView.vue'
@@ -76,6 +79,11 @@ const router = createRouter({
       name: 'organization-account-new',
       component: AccountCreateView,
     },
+    {
+      path: '/organizations/:id/accounts/import',
+      name: 'organization-account-import',
+      component: AccountImportView,
+    },
     { path: '/users', name: 'users', component: UsersView },
     { path: '/users/new', name: 'user-new', component: UserCreateView },
     { path: '/certificates', name: 'certificates', component: CertificateRequestsView },
@@ -108,6 +116,18 @@ const router = createRouter({
     { path: '/administration/servers', name: 'acme-servers', component: ServersView, meta: { requiresAdmin: true } },
     { path: '/administration/servers/new', name: 'acme-servers-new', component: ServerCreateView, meta: { requiresAdmin: true } },
     { path: '/administration/key-types', name: 'acme-key-types', component: KeyTypesView, meta: { requiresAdmin: true } },
+    {
+      path: '/organizations/:id/tokens',
+      name: 'organization-tokens',
+      component: ApiKeysView,
+    },
+    {
+      path: '/organizations/:id/tokens/new',
+      name: 'organization-tokens-new',
+      component: ApiKeyCreateView,
+    },
+    { path: '/administration/api-keys', name: 'administration-api-keys', component: ApiKeysView, meta: { requiresAdmin: true } },
+    { path: '/administration/api-keys/new', name: 'administration-api-keys-new', component: ApiKeyCreateView, meta: { requiresAdmin: true } },
     { path: '/administration/key-types/new', name: 'acme-key-types-new', component: KeyTypeCreateView, meta: { requiresAdmin: true } },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],

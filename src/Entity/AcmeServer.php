@@ -35,7 +35,7 @@ use Symfony\Component\Validator\Constraints as Assert;
     denormalizationContext: ['groups' => ['acme_server:write']],
     order: ['id' => 'ASC'],
 )]
-#[ApiFilter(SearchFilter::class, properties: ['shortcode' => 'partial', 'status' => 'exact'])]
+#[ApiFilter(SearchFilter::class, properties: ['shortcode' => 'partial', 'status' => 'exact', 'eab' => 'exact'])]
 class AcmeServer
 {
     public const STATUS_DISABLE = 'disable';
@@ -70,6 +70,15 @@ class AcmeServer
     #[Assert\Length(max: 10)]
     #[Groups(['acme_server:read', 'acme_server:write'])]
     private string $status = self::STATUS_DISABLE;
+
+    /**
+     * Whether this server requires External Account Binding (EAB)
+     * credentials at account registration
+     * (`meta.externalAccountRequired` of its directory).
+     */
+    #[ORM\Column(type: Types::BOOLEAN, options: ['default' => false])]
+    #[Groups(['acme_server:read', 'acme_server:write'])]
+    private bool $eab = false;
 
     public function getId(): ?int
     {
@@ -120,6 +129,18 @@ class AcmeServer
     public function setStatus(string $status): static
     {
         $this->status = $status;
+
+        return $this;
+    }
+
+    public function isEab(): bool
+    {
+        return $this->eab;
+    }
+
+    public function setEab(bool $eab): static
+    {
+        $this->eab = $eab;
 
         return $this;
     }

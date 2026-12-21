@@ -13,13 +13,16 @@ import { RouterLink } from 'vue-router'
   <div class="card">
     <ul class="admin-menu">
       <li>
-        <RouterLink class="btn" :to="{ name: 'administration-providers' }">Providers</RouterLink>
+        <RouterLink class="btn" :to="{ name: 'administration-providers' }">DNS Providers</RouterLink>
       </li>
       <li>
         <RouterLink class="btn" :to="{ name: 'acme-servers' }">ACME servers</RouterLink>
       </li>
       <li>
         <RouterLink class="btn" :to="{ name: 'acme-key-types' }">ACME key types</RouterLink>
+      </li>
+      <li>
+        <RouterLink class="btn" :to="{ name: 'administration-api-keys' }">API keys</RouterLink>
       </li>
     </ul>
   </div>

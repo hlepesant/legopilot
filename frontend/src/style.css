@@ -504,7 +504,8 @@ select:focus {
   color: #1d4ed8;
 }
 
-.badge-expired {
+.badge-expired,
+.badge-unregistered {
   background: #f3f4f6;
   color: #4b5563;
 }
