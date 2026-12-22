@@ -187,7 +187,7 @@ def process_import(payload: Any) -> dict[str, Any]:
         import_data["privateKey"],
     )
 
-    recovered = recover_with_lego(
+    recovered, recover_failure = recover_with_lego(
         {
             "email": import_data["email"],
             "server_shortcode": catalog["server_shortcode"],
@@ -222,6 +222,7 @@ def process_import(payload: Any) -> dict[str, Any]:
             status="ready" if recovered else "error",
             account_json=account_json,
             account_key=account_key,
+            error=None if recovered else recover_failure,
         )
     except psycopg.errors.IntegrityError as exc:
         raise PermanentImportError(

@@ -101,7 +101,8 @@ UPDATE_RECOVERED_SQL = """
 UPDATE acme_accounts
 SET account_json = %(account_json)s,
     account_key = %(account_key)s,
-    status = 'ready'
+    status = 'ready',
+    error = NULL
 WHERE id = %(account_id)s
 """
 
@@ -213,7 +214,7 @@ def restore_private_key(details: dict[str, Any]) -> Path:
     return key_path
 
 
-def recover_with_lego(details: dict[str, Any], key_path: Path) -> bool:
+def recover_with_lego(details: dict[str, Any], key_path: Path) -> tuple[bool, str | None]:
     """Run ``lego accounts recover`` with the restored private key.
 
     Attempted up to ``LEGO_MAX_ATTEMPTS`` times (default 3), spaced by
@@ -221,9 +222,10 @@ def recover_with_lego(details: dict[str, Any], key_path: Path) -> bool:
     to ``LEGO_TIMEOUT_SECONDS`` (default 120 s). ``y`` is fed on stdin
     to answer lego's interactive confirmation prompt.
 
-    Returns ``True`` as soon as an attempt succeeds, ``False`` if all
-    attempts failed (the caller then restores the ``unregistered``
-    status).
+    Returns ``(True, None)`` as soon as an attempt succeeds, or
+    ``(False, <last failure message>)`` if all attempts failed (the
+    caller then restores the ``unregistered`` status and stores that
+    message in the account's ``error`` column).
     """
     lego_binary = os.getenv("LEGO_BINARY", "lego")
     timeout = _env_int("LEGO_TIMEOUT_SECONDS", 120, 1)
@@ -246,6 +248,7 @@ def recover_with_lego(details: dict[str, Any], key_path: Path) -> bool:
         "--path", str(lego_path),
     ]
 
+    last_failure: str | None = None
     for attempt in range(1, max_attempts + 1):
         print(
             f"Executing (attempt {attempt}/{max_attempts}): {' '.join(command)}",
@@ -274,7 +277,7 @@ def recover_with_lego(details: dict[str, Any], key_path: Path) -> bool:
                 print(result.stderr, end="" if result.stderr.endswith("\n") else "\n", file=sys.stderr, flush=True)
 
             if result.returncode == 0:
-                return True
+                return True, None
 
             failure = (
                 f"code {result.returncode}: "
@@ -287,11 +290,12 @@ def recover_with_lego(details: dict[str, Any], key_path: Path) -> bool:
             file=sys.stderr,
             flush=True,
         )
+        last_failure = failure
         if attempt < max_attempts and retry_delay > 0:
             print(f"Retrying in {retry_delay}s...", flush=True)
             time.sleep(retry_delay)
 
-    return False
+    return False, last_failure
 
 
 def process_recovery(payload: Any) -> dict[str, Any]:
@@ -323,8 +327,8 @@ def process_recovery(payload: Any) -> dict[str, Any]:
     server = str(details.get("directory_url") or details.get("server_shortcode") or "").strip()
     account_key_type = str(details.get("account_key_type") or "").strip()
     if not email or not server or not account_key_type:
-        mark_unregistered(account_id)
         reason = "account email, server or key type missing, recovery impossible"
+        mark_unregistered(account_id, reason)
         print(
             f"Recovery of account {account_id} failed: {reason}",
             file=sys.stderr,
@@ -334,16 +338,17 @@ def process_recovery(payload: Any) -> dict[str, Any]:
 
     try:
         key_path = restore_private_key(details)
-    except PermanentRecoveryError:
-        mark_unregistered(account_id)
+    except PermanentRecoveryError as exc:
+        mark_unregistered(account_id, str(exc))
         raise
 
-    if not recover_with_lego(details, key_path):
-        mark_unregistered(account_id)
+    recovered, recover_failure = recover_with_lego(details, key_path)
+    if not recovered:
         reason = (
             f"lego accounts recover failed after "
-            f"{_lego_max_attempts()} attempts for {email}"
+            f"{_lego_max_attempts()} attempts for {email}: {recover_failure}"
         )
+        mark_unregistered(account_id, reason)
         print(
             f"Recovery of account {account_id} failed: {reason}",
             file=sys.stderr,

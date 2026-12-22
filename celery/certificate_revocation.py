@@ -51,7 +51,7 @@ from account_registration import (
     _lego_max_attempts,
     _lego_retry_delay_seconds,
 )
-from certificate_creation import _sanitized_cert_name
+from certificate_creation import _sanitized_cert_name, set_certificate_error
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL", "postgresql://lego:lego@localhost:5433/lego"
@@ -91,7 +91,7 @@ WHERE c.id = %(certificate_id)s
 
 MARK_REVOKED_SQL = """
 UPDATE acme_certificates
-SET status = 'revoked', updated_at = now()
+SET status = 'revoked', error = NULL, updated_at = now()
 WHERE id = %(certificate_id)s
 """
 
@@ -220,7 +220,7 @@ def ensure_certificate_files(
 
 def revoke_with_lego(
     *, email: str, server_shortcode: str, account_key_type: str, cert_name: str
-) -> bool:
+) -> tuple[bool, str | None]:
     """Run ``lego certificates revoke`` for the certificate.
 
     Attempted up to ``LEGO_MAX_ATTEMPTS`` times (default 3), spaced by
@@ -229,8 +229,10 @@ def revoke_with_lego(
     the certificate as already revoked counts as success (idempotent
     replay after a lost acknowledgement).
 
-    Returns ``True`` as soon as an attempt succeeds, ``False`` if all
-    attempts failed (the caller then leaves the status untouched).
+    Returns ``(True, None)`` as soon as an attempt succeeds, or
+    ``(False, <last failure message>)`` if all attempts failed (the
+    caller then stamps that message on the certificate's ``error``
+    column and leaves its status untouched).
     """
     lego_binary = os.getenv("LEGO_BINARY", "lego")
     timeout = _env_int("LEGO_TIMEOUT_SECONDS", 120, 1)
@@ -249,6 +251,7 @@ def revoke_with_lego(
         "--cert.name", cert_name,
     ]
 
+    last_failure: str | None = None
     for attempt in range(1, max_attempts + 1):
         print(
             f"Executing (attempt {attempt}/{max_attempts}): {' '.join(command)}",
@@ -279,7 +282,7 @@ def revoke_with_lego(
                 print(result.stderr, end="" if result.stderr.endswith("\n") else "\n", file=sys.stderr, flush=True)
 
             if result.returncode == 0:
-                return True
+                return True, None
 
             output = f"{result.stdout}\n{result.stderr}"
             failure = (
@@ -292,8 +295,9 @@ def revoke_with_lego(
                 "Certificate already revoked at the CA, treating as success",
                 flush=True,
             )
-            return True
+            return True, None
 
+        last_failure = failure
         print(
             f"Lego revocation failed (attempt {attempt}/{max_attempts}) "
             f"for {cert_name}: {failure}",
@@ -304,7 +308,7 @@ def revoke_with_lego(
             print(f"Retrying in {retry_delay}s...", flush=True)
             time.sleep(retry_delay)
 
-    return False
+    return False, last_failure
 
 
 def process_revocation(payload: Any) -> dict[str, Any]:
@@ -327,6 +331,7 @@ def process_revocation(payload: Any) -> dict[str, Any]:
         )
 
     if details["status"] == "revoked":
+        set_certificate_error(certificate_id, None)
         print(
             f"Certificate {certificate_id} already revoked, nothing to do",
             flush=True,
@@ -338,24 +343,28 @@ def process_revocation(payload: Any) -> dict[str, Any]:
         }
 
     if details["status"] != "valid":
-        raise PermanentRevocationError(
+        reason = (
             f"Certificate {certificate_id} is {details['status']!r}, "
             "only valid certificates can be revoked"
         )
+        set_certificate_error(certificate_id, reason)
+        raise PermanentRevocationError(reason)
 
     cert_name = certificate_name(details)
     email = str(details.get("account_email") or "").strip()
     server_shortcode = str(details.get("server_shortcode") or "").strip()
     account_key_type = str(details.get("account_key_type") or "").strip()
     if not cert_name or not email or not server_shortcode or not account_key_type:
-        raise PermanentRevocationError(
+        reason = (
             f"Account email, server, account key type or certificate "
             f"name missing for certificate {certificate_id}"
         )
+        set_certificate_error(certificate_id, reason)
+        raise PermanentRevocationError(reason)
 
     ensure_certificate_files(details, cert_name)
 
-    revoked = revoke_with_lego(
+    revoked, revoke_failure = revoke_with_lego(
         email=email,
         server_shortcode=server_shortcode,
         account_key_type=account_key_type,
@@ -364,8 +373,9 @@ def process_revocation(payload: Any) -> dict[str, Any]:
     if not revoked:
         reason = (
             f"lego certificates revoke failed after "
-            f"{_lego_max_attempts()} attempts for {cert_name}"
+            f"{_lego_max_attempts()} attempts for {cert_name}: {revoke_failure}"
         )
+        set_certificate_error(certificate_id, reason)
         print(
             f"Certificate {certificate_id} revocation failed: {reason}",
             file=sys.stderr,

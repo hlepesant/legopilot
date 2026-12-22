@@ -94,8 +94,8 @@ SELECT
 # row just inserted (RETURNING CTE), without referencing its key.
 INSERT_AND_RETURN_ACCOUNT_SQL = """
 WITH inserted AS (
-    INSERT INTO acme_accounts (organization_id, key_type_id, server_id, email, accepttos, status, account_json, account_key, eab_kid, eab_hmac)
-    VALUES (%(organization_id)s, %(key_type_id)s, %(server_id)s, %(email)s, %(accepttos)s, %(status)s, %(account_json)s, %(account_key)s, %(eab_kid)s, %(eab_hmac)s)
+    INSERT INTO acme_accounts (organization_id, key_type_id, server_id, email, accepttos, status, account_json, account_key, eab_kid, eab_hmac, error)
+    VALUES (%(organization_id)s, %(key_type_id)s, %(server_id)s, %(email)s, %(accepttos)s, %(status)s, %(account_json)s, %(account_key)s, %(eab_kid)s, %(eab_hmac)s, %(error)s)
     RETURNING organization_id, key_type_id, server_id, email, accepttos, status, created_at
 )
 SELECT
@@ -237,7 +237,7 @@ def register_account(
     accept_tos: bool,
     eab_kid: str | None = None,
     eab_hmac: str | None = None,
-) -> bool:
+) -> tuple[bool, str | None]:
     """Run ``lego accounts register`` for the account to create.
 
     Called before the database insertion. ``--accept-tos`` is only passed
@@ -246,9 +246,10 @@ def register_account(
     command is attempted up to ``LEGO_MAX_ATTEMPTS`` times (default 3),
     spaced by ``LEGO_RETRY_DELAY_SECONDS`` (default 20 s).
 
-    Returns ``True`` as soon as an attempt succeeds, ``False`` if all
-    attempts failed (the caller then inserts the row with status
-    ``error``).
+    Returns ``(True, None)`` as soon as an attempt succeeds, or
+    ``(False, <last failure message>)`` if all attempts failed (the
+    caller then inserts the row with status ``error`` and that
+    message in its ``error`` column).
     """
     if not accept_tos:
         raise PermanentRegistrationError(
@@ -277,6 +278,7 @@ def register_account(
     if "--eab.hmac" in display_command:
         display_command[display_command.index("--eab.hmac") + 1] = "***"
 
+    last_failure: str | None = None
     for attempt in range(1, max_attempts + 1):
         print(
             f"Executing (attempt {attempt}/{max_attempts}): {' '.join(display_command)}",
@@ -304,7 +306,7 @@ def register_account(
                 print(result.stderr, end="" if result.stderr.endswith("\n") else "\n", file=sys.stderr, flush=True)
 
             if result.returncode == 0:
-                return True
+                return True, None
 
             failure = (
                 f"code {result.returncode}: "
@@ -317,11 +319,12 @@ def register_account(
             file=sys.stderr,
             flush=True,
         )
+        last_failure = failure
         if attempt < max_attempts and retry_delay > 0:
             print(f"Retrying in {retry_delay}s...", flush=True)
             time.sleep(retry_delay)
 
-    return False
+    return False, last_failure
 
 
 def load_account_json(email: str, server_shortcode: str) -> dict[str, Any] | None:
@@ -420,6 +423,7 @@ def insert_account(
     account_key: str | None = None,
     eab_kid: str | None = None,
     eab_hmac_encrypted: bytes | None = None,
+    error: str | None = None,
 ) -> dict[str, Any]:
     """Insert the ``acme_accounts`` row and return the created account, joined.
 
@@ -445,6 +449,7 @@ def insert_account(
         "account_key": account_key,
         "eab_kid": eab_kid,
         "eab_hmac": psycopg.Binary(eab_hmac_encrypted) if eab_hmac_encrypted is not None else None,
+        "error": error[:2000] if error else None,
     }
 
     with psycopg.connect(DATABASE_URL) as connection:
@@ -544,7 +549,7 @@ def process_registration(payload: Any) -> dict[str, Any]:
         )
 
     catalog = lookup_catalog(registration)
-    registered = register_account(
+    registered, registration_failure = register_account(
         email=registration["email"],
         key_type=catalog["key_type"],
         server_shortcode=catalog["server_shortcode"],
@@ -579,6 +584,7 @@ def process_registration(payload: Any) -> dict[str, Any]:
             eab_hmac_encrypted=(
                 encrypt_eab_hmac(eab_hmac) if eab_hmac is not None else None
             ),
+            error=None if registered else registration_failure,
         )
     except psycopg.errors.IntegrityError as exc:
         raise PermanentRegistrationError(

@@ -16,6 +16,7 @@ const organizations = ref([])
 const providers = ref([])
 const organizationProviders = ref([])
 const accounts = ref([])
+const servers = ref([])
 const loading = ref(false)
 const error = ref('')
 
@@ -116,6 +117,13 @@ function providerName(configurationIri) {
   return provider ? provider.name : configuration.provider
 }
 
+function accountLabel(accountIri) {
+  const account = accounts.value.find((a) => accountIri?.endsWith(`/acme_accounts/${a.id}`))
+  if (!account) return accountIri || '–'
+  const server = servers.value.find((s) => account.server?.endsWith(`/acme_servers/${s.id}`))
+  return server ? `${account.email} (${server.shortcode})` : account.email
+}
+
 function requestLabel(request) {
   return `${request.domain} (${organizationName(request.organization)})`
 }
@@ -153,7 +161,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [requestList, certificateList, organizationList, providerList, organizationProviderList, accountList] =
+    const [requestList, certificateList, organizationList, providerList, organizationProviderList, accountList, serverList] =
       await Promise.all([
         api.certificateRequests.list(),
         api.certificates.list(),
@@ -161,6 +169,7 @@ async function load() {
         api.providers.list(),
         api.organizationProviders.list(),
         api.acmeAccounts.list(),
+        api.acmeServers.list(),
       ])
     requests.value = requestList
     certificates.value = certificateList
@@ -168,6 +177,7 @@ async function load() {
     providers.value = providerList
     organizationProviders.value = organizationProviderList
     accounts.value = accountList
+    servers.value = serverList
   } catch (e) {
     error.value = e.message
   } finally {
@@ -477,6 +487,7 @@ onMounted(async () => {
           <th>Domain</th>
           <th>Organization</th>
           <th>DNS provider</th>
+          <th>ACME account</th>
           <th>Status</th>
           <th>Created</th>
           <th class="right">Actions</th>
@@ -490,6 +501,7 @@ onMounted(async () => {
           </td>
           <td>{{ organizationName(request.organization) }}</td>
           <td>{{ providerName(request.organizationProvider) }}</td>
+          <td>{{ accountLabel(request.account) }}</td>
           <td><span class="badge" :class="`badge-${request.status}`">{{ request.status }}</span></td>
           <td class="muted">{{ formatDate(request.createdAt) }}</td>
           <td class="right">

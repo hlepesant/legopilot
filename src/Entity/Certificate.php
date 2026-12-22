@@ -118,6 +118,15 @@ class Certificate
     #[Groups(['certificate:read', 'certificate:write'])]
     private ?array $jsonContent = null;
 
+    /**
+     * Last operation failure message concerning this certificate
+     * (revocation, renewal), written by the Python worker; null until
+     * an operation fails. Deliberately not exposed through the API
+     * serialization groups.
+     */
+    #[ORM\Column(type: Types::TEXT, nullable: true)]
+    private ?string $error = null;
+
     #[ORM\Column(name: 'created_at', type: TimestampTzImmutableType::NAME, options: ['default' => 'now()'])]
     #[Groups(['certificate:read'])]
     private \DateTimeImmutable $createdAt;
@@ -263,6 +272,18 @@ class Certificate
     public function setJsonContent(?array $jsonContent): static
     {
         $this->jsonContent = $jsonContent;
+
+        return $this;
+    }
+
+    public function getError(): ?string
+    {
+        return $this->error;
+    }
+
+    public function setError(?string $error): static
+    {
+        $this->error = $error;
 
         return $this;
     }

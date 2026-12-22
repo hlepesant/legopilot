@@ -142,6 +142,15 @@ class AcmeAccount
     #[Assert\Length(max: 1024)]
     private ?string $eabHmac = null;
 
+    /**
+     * Last operation failure message (registration, rollover,
+     * unregistration, recovery, import), written by the Python
+     * worker; null until an operation fails. Deliberately not exposed
+     * through the API serialization groups.
+     */
+    #[ORM\Column(type: Types::TEXT, nullable: true)]
+    private ?string $error = null;
+
     #[ORM\Column(name: 'created_at', type: TimestampTzImmutableType::NAME, options: ['default' => 'now()'])]
     #[Groups(['acme_account:read'])]
     private \DateTimeImmutable $createdAt;
@@ -331,6 +340,18 @@ class AcmeAccount
     public function setEabHmacEncrypted(?string $eabHmacEncrypted): static
     {
         $this->eabHmacEncrypted = $eabHmacEncrypted;
+
+        return $this;
+    }
+
+    public function getError(): ?string
+    {
+        return $this->error;
+    }
+
+    public function setError(?string $error): static
+    {
+        $this->error = $error;
 
         return $this;
     }

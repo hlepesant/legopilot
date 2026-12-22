@@ -99,6 +99,7 @@ UPDATE acme_accounts
 SET account_json = %(account_json)s,
     account_key = %(account_key)s,
     status = 'ready',
+    error = NULL,
     updated_at = now()
 WHERE id = %(account_id)s
 """
@@ -321,8 +322,8 @@ def process_rollover(payload: Any) -> dict[str, Any]:
     server = str(details.get("directory_url") or details.get("server_shortcode") or "").strip()
     account_key_type = str(details.get("account_key_type") or "").strip()
     if not email or not server or not account_key_type:
-        mark_error(account_id)
         reason = "account email, server or key type missing, rollover impossible"
+        mark_error(account_id, reason)
         print(
             f"Key rollover of account {account_id} failed: {reason}",
             file=sys.stderr,
@@ -333,11 +334,11 @@ def process_rollover(payload: Any) -> dict[str, Any]:
     ensure_account_files(details)
 
     if not rollover_with_lego(details):
-        mark_error(account_id)
         reason = (
             f"lego accounts keyrollover failed after "
             f"{_lego_max_attempts()} attempts for {email}"
         )
+        mark_error(account_id, reason)
         print(
             f"Key rollover of account {account_id} failed: {reason}",
             file=sys.stderr,

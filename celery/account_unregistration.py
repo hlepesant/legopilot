@@ -78,7 +78,7 @@ WHERE a.id = %(account_id)s
 """
 
 MARK_ERROR_SQL = """
-UPDATE acme_accounts SET status = 'error' WHERE id = %(account_id)s
+UPDATE acme_accounts SET status = 'error', error = %(error)s WHERE id = %(account_id)s
 """
 
 DELETE_ACCOUNT_SQL = """
@@ -86,7 +86,7 @@ DELETE FROM acme_accounts WHERE id = %(account_id)s
 """
 
 MARK_UNREGISTERED_SQL = """
-UPDATE acme_accounts SET status = 'unregistered' WHERE id = %(account_id)s
+UPDATE acme_accounts SET status = 'unregistered', error = %(error)s WHERE id = %(account_id)s
 """
 
 ALREADY_DEACTIVATED_MARKERS = (
@@ -147,11 +147,11 @@ def lookup_account(account_id: int) -> dict[str, Any] | None:
             return cursor.fetchone()
 
 
-def mark_error(account_id: int) -> None:
+def mark_error(account_id: int, error: str | None = None) -> None:
     """Set the account status to ``error`` (row kept for retry/inspection)."""
     with psycopg.connect(DATABASE_URL) as connection:
         with connection.cursor() as cursor:
-            cursor.execute(MARK_ERROR_SQL, {"account_id": account_id})
+            cursor.execute(MARK_ERROR_SQL, {"account_id": account_id, "error": error[:2000] if error else None})
 
 
 def delete_account_row(account_id: int) -> None:
@@ -161,7 +161,7 @@ def delete_account_row(account_id: int) -> None:
             cursor.execute(DELETE_ACCOUNT_SQL, {"account_id": account_id})
 
 
-def mark_unregistered(account_id: int) -> None:
+def mark_unregistered(account_id: int, error: str | None = None) -> None:
     """Set the account status to ``unregistered`` (row kept).
 
     Only used by account recovery to restore the previous status
@@ -169,7 +169,7 @@ def mark_unregistered(account_id: int) -> None:
     """
     with psycopg.connect(DATABASE_URL) as connection:
         with connection.cursor() as cursor:
-            cursor.execute(MARK_UNREGISTERED_SQL, {"account_id": account_id})
+            cursor.execute(MARK_UNREGISTERED_SQL, {"account_id": account_id, "error": error[:2000] if error else None})
 
 
 def unregister_with_lego(details: dict[str, Any]) -> bool:
@@ -299,11 +299,11 @@ def process_unregistration(payload: Any) -> dict[str, Any]:
     server = str(details.get("directory_url") or details.get("server_shortcode") or "").strip()
     account_key_type = str(details.get("account_key_type") or "").strip()
     if not email or not server or not account_key_type:
-        mark_error(account_id)
         reason = (
             "account email, server or key type missing, "
             "unregistration impossible"
         )
+        mark_error(account_id, reason)
         print(
             f"Unregistration of account {account_id} failed: {reason}",
             file=sys.stderr,
@@ -312,11 +312,11 @@ def process_unregistration(payload: Any) -> dict[str, Any]:
         return {"status": "error", "account_id": account_id, "reason": reason}
 
     if not unregister_with_lego(details):
-        mark_error(account_id)
         reason = (
             f"lego accounts unregister failed after "
             f"{_lego_max_attempts()} attempts for {email}"
         )
+        mark_error(account_id, reason)
         print(
             f"Unregistration of account {account_id} failed: {reason}",
             file=sys.stderr,
@@ -328,8 +328,8 @@ def process_unregistration(payload: Any) -> dict[str, Any]:
         delete_account_row(account_id)
     except psycopg.errors.IntegrityError as exc:
         # Certificate requests still reference this account.
-        mark_error(account_id)
         reason = f"account deletion rejected by the database: {exc}"
+        mark_error(account_id, reason)
         print(
             f"Unregistration of account {account_id} failed: {reason}",
             file=sys.stderr,

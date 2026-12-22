@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS acme_accounts (
   account_key    text,                    -- clé du compte (matériel sensible)
   eab_kid        text,                    -- identifiant EAB (si le serveur l'exige)
   eab_hmac       bytea,                   -- HMAC EAB chiffré (secretbox, comme les secrets des providers)
+  error          text,                    -- dernier message d'erreur d'opération (inscription, rollover, …)
   created_at     timestamptz NOT NULL DEFAULT now(),
   updated_at     timestamptz              -- horodatage du dernier rollover de clé (null tant qu'aucun rollover)
 );
@@ -189,6 +190,7 @@ CREATE TABLE IF NOT EXISTS acme_certificates (
   issuer_crt_content      text,       -- contenu du fichier .issuer.crt
   key_content             text,       -- contenu du fichier .key (clé privée, sensible : jamais exposée par l'API)
   json_content            json,       -- contenu du fichier .json (ressource certificat lego)
+  error                   text,       -- dernier message d'erreur d'opération (révocation, renouvellement, …)
   created_at              timestamptz NOT NULL DEFAULT now(),
   updated_at              timestamptz NOT NULL DEFAULT now(),
   CHECK (expires_at IS NULL OR issued_at IS NULL OR expires_at > issued_at)

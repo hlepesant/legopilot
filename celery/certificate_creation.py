@@ -317,6 +317,19 @@ def set_request_status(request_id: int, status: str) -> None:
             )
 
 
+def set_certificate_error(certificate_id: int, error: str | None) -> None:
+    """Stamp (or clear, with ``None``) a certificate's last error message."""
+    with psycopg.connect(DATABASE_URL) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE acme_certificates SET error = %(error)s WHERE id = %(certificate_id)s",
+                {
+                    "certificate_id": certificate_id,
+                    "error": error[:2000] if error else None,
+                },
+            )
+
+
 def decrypt_secret_value(encrypted_value: Any) -> str:
     """Decrypt a secret provider parameter stored by the PHP encryptor.
 
@@ -404,7 +417,7 @@ def obtain_certificate(
     domains: list[str],
     provider_env: dict[str, str],
     renew_force: bool = False,
-) -> bool:
+) -> tuple[bool, str | None]:
     """Run ``lego run`` for the certificate to create.
 
     The provider parameters are passed in the subprocess environment
@@ -416,8 +429,10 @@ def obtain_certificate(
     ``LEGO_RETRY_DELAY_SECONDS`` (default 20 s), each attempt limited to
     ``LEGO_RUN_TIMEOUT_SECONDS`` (default 600 s).
 
-    Returns ``True`` as soon as an attempt succeeds, ``False`` if all
-    attempts failed (the caller then sets the request to ``error``).
+    Returns ``(True, None)`` as soon as an attempt succeeds, or
+    ``(False, <last failure message>)`` if all attempts failed (the
+    caller then sets the request to ``error`` — or stamps the failure
+    on the previous certificate when renewing).
     """
     lego_binary = os.getenv("LEGO_BINARY", "lego")
     timeout = _lego_run_timeout_seconds()
@@ -448,6 +463,7 @@ def obtain_certificate(
 
     child_env = {**os.environ, **provider_env}
 
+    last_failure: str | None = None
     for attempt in range(1, max_attempts + 1):
         # The command itself holds no secret (credentials are in the
         # environment), so it is safe to log, as for account registration.
@@ -478,7 +494,7 @@ def obtain_certificate(
                 print(result.stderr, end="" if result.stderr.endswith("\n") else "\n", file=sys.stderr, flush=True)
 
             if result.returncode == 0:
-                return True
+                return True, None
 
             failure = (
                 f"code {result.returncode}: "
@@ -491,11 +507,12 @@ def obtain_certificate(
             file=sys.stderr,
             flush=True,
         )
+        last_failure = failure
         if attempt < max_attempts and retry_delay > 0:
             print(f"Retrying in {retry_delay}s...", flush=True)
             time.sleep(retry_delay)
 
-    return False
+    return False, last_failure
 
 
 def _sanitized_cert_name(name: str) -> str:
@@ -827,8 +844,10 @@ def process_certificate_request(
 
     def fail(reason: str) -> dict[str, Any]:
         # A failed renewal keeps the previous certificate valid: restore
-        # the request to `valid` instead of marking it in error.
+        # the request to `valid` instead of marking it in error, and
+        # stamp the reason on that previous certificate.
         if renew and has_existing_certificate:
+            set_certificate_error(details["existing_certificate_id"], reason)
             set_request_status(request_id, "valid")
         else:
             set_request_status(request_id, "error")
@@ -926,7 +945,7 @@ def process_certificate_request(
 
     set_request_status(request_id, "processing")
 
-    obtained = obtain_certificate(
+    obtained, obtain_failure = obtain_certificate(
         email=email,
         server_shortcode=server_shortcode,
         provider_code=provider_code,
@@ -938,7 +957,7 @@ def process_certificate_request(
     if not obtained:
         return fail(
             f"lego run failed after {_lego_max_attempts()} attempts "
-            f"for {domains[0]}"
+            f"for {domains[0]}: {obtain_failure}"
         )
 
     try:
