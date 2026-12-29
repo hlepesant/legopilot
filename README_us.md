@@ -4,6 +4,8 @@
 
 <h1 align="center">Lego Pilot</h1>
 
+<p align="center">🇫🇷 <a href="README.md">Version française</a> — a French version of this document exists.</p>
+
 ACME certificate management application (Let's Encrypt type) based on
 [lego](https://go-acme.github.io/lego/) using **DNS-01**:
 
