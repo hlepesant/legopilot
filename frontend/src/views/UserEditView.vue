@@ -2,6 +2,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../api'
+import { isAdmin } from '../auth'
 
 const route = useRoute()
 const router = useRouter()
@@ -102,7 +103,8 @@ async function submit() {
         <label for="user-role">Role</label>
         <select id="user-role" v-model="form.role">
           <option value="member">member</option>
-          <option value="admin">admin</option>
+          <option value="manager">manager</option>
+          <option value="admin" :disabled="!isAdmin">admin</option>
         </select>
         <p v-if="violations.role" class="field-error">{{ violations.role }}</p>
       </div>

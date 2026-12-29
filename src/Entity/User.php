@@ -56,7 +56,7 @@ use Symfony\Component\Validator\Constraints as Assert;
 #[ApiFilter(OrderFilter::class, properties: ['username', 'email', 'role', 'createdAt'])]
 class User implements UserInterface, PasswordAuthenticatedUserInterface
 {
-    public const ROLES = ['admin', 'member'];
+    public const ROLES = ['admin', 'manager', 'member'];
     public const STATUS_ACTIVE = 'active';
     public const STATUS_DISABLED = 'disabled';
     public const STATUSES = [self::STATUS_ACTIVE, self::STATUS_DISABLED];
@@ -140,6 +140,8 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
 
         if ('admin' === $this->role) {
             $roles[] = 'ROLE_ADMIN';
+        } elseif ('manager' === $this->role) {
+            $roles[] = 'ROLE_MANAGER';
         } elseif ('member' === $this->role) {
             $roles[] = 'ROLE_MEMBER';
         }

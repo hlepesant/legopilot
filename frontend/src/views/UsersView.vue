@@ -2,9 +2,13 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { api, ApiError } from '../api'
+import { isAdmin, isManager } from '../auth'
 import { formatDate, organizationName } from '../format'
 
 const route = useRoute()
+
+const backLocation = computed(() => (isManager.value ? { name: 'manager' } : { name: 'organizations' }))
+const backLabel = computed(() => (isManager.value ? 'Back to my organization' : 'Back to organizations'))
 
 const users = ref([])
 const organizations = ref([])
@@ -154,11 +158,12 @@ onMounted(load)
       <select v-model="roleFilter" class="search">
         <option value="">All roles</option>
         <option value="admin">admin</option>
+        <option value="manager">manager</option>
         <option value="member">member</option>
       </select>
       <input v-model="search" class="search" type="search" placeholder="Filter by username or email…" />
       <RouterLink class="btn btn-primary" :to="newUserLocation">New user</RouterLink>
-      <RouterLink class="btn" :to="{ name: 'organizations' }">Back to organizations</RouterLink>
+      <RouterLink class="btn" :to="backLocation">{{ backLabel }}</RouterLink>
     </div>
   </section>
 
@@ -193,7 +198,8 @@ onMounted(load)
         <label for="user-role">Role</label>
         <select id="user-role" v-model="form.role">
           <option value="member">member</option>
-          <option value="admin">admin</option>
+          <option value="manager">manager</option>
+          <option value="admin" :disabled="!isAdmin">admin</option>
         </select>
         <p v-if="violations.role" class="field-error">{{ violations.role }}</p>
       </div>

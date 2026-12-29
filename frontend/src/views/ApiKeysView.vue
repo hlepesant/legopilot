@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { api } from '../api'
+import { isManager } from '../auth'
 import { formatDate, organizationName } from '../format'
 
 const route = useRoute()
@@ -26,13 +27,15 @@ const currentOrganizationName = computed(() =>
   organizationFilter.value ? organizationName(organizationFilter.value, organizations.value) : '',
 )
 
-const backLocation = computed(() =>
-  organizationFilter.value ? { name: 'organizations' } : { name: 'administration' },
-)
+const backLocation = computed(() => {
+  if (!organizationFilter.value) return { name: 'administration' }
+  return isManager.value ? { name: 'manager' } : { name: 'organizations' }
+})
 
-const backLabel = computed(() =>
-  organizationFilter.value ? 'Back to organizations' : 'Back to administration',
-)
+const backLabel = computed(() => {
+  if (!organizationFilter.value) return 'Back to administration'
+  return isManager.value ? 'Back to my organization' : 'Back to organizations'
+})
 
 const newLocation = computed(() =>
   typeof route.params.id === 'string' && route.params.id

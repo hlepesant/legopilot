@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../api'
 
@@ -19,6 +19,17 @@ const form = reactive({
 const violations = ref({})
 const saving = ref(false)
 const error = ref('')
+
+const selectedServerRequiresEab = computed(() =>
+  servers.value.some((server) => `/api/acme_servers/${server.id}` === form.server && server.eab),
+)
+
+// EAB servers use lego's default account email: pre-fill it (read-only),
+// like on the account creation form. The worker uses it as the account
+// identifier (key file location, `accounts recover --email`).
+watch(selectedServerRequiresEab, (requiresEab) => {
+  form.email = requiresEab ? 'noemail@example.com' : ''
+})
 
 const organizationName = computed(() => {
   const organization = organizations.value.find((o) => `/api/organizations/${o.id}` === form.organization)
@@ -93,7 +104,18 @@ async function submit() {
     <div class="grid">
       <div class="field">
         <label for="import-email">Email</label>
-        <input id="import-email" v-model="form.email" type="email" required maxlength="255" autofocus />
+        <input
+          id="import-email"
+          v-model="form.email"
+          type="email"
+          :required="!selectedServerRequiresEab"
+          :readonly="selectedServerRequiresEab"
+          maxlength="255"
+          autofocus
+        />
+        <p v-if="selectedServerRequiresEab" class="muted">
+          This server requires EAB: the email is the server's default account email.
+        </p>
         <p v-if="violations.email" class="field-error">{{ violations.email }}</p>
       </div>
       <div class="field">

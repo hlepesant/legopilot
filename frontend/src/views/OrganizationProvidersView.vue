@@ -1,10 +1,14 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { api } from '../api'
+import { isManager } from '../auth'
 import { formatDate } from '../format'
 
 const route = useRoute()
+
+const backLocation = computed(() => (isManager.value ? { name: 'manager' } : { name: 'organizations' }))
+const backLabel = computed(() => (isManager.value ? 'Back to my organization' : 'Back to organizations'))
 
 const organization = ref(null)
 const organizationProviders = ref([])
@@ -72,7 +76,7 @@ onMounted(load)
 <template>
   <section class="page-head head-wide">
     <div>
-      <h2>Organization providers</h2>
+      <h2>Organization DNS Providers</h2>
       <p class="muted">
         {{ organizationProviders.length }} provider(s) for
         {{ organization?.name ?? `#${route.params.id}` }}
@@ -91,7 +95,7 @@ onMounted(load)
         class="btn btn-primary"
         :to="{ name: 'organization-provider-new', params: { id: route.params.id } }"
       >Associate a provider</RouterLink>
-      <RouterLink class="btn" :to="{ name: 'organizations' }">Back to organizations</RouterLink>
+      <RouterLink class="btn" :to="backLocation">{{ backLabel }}</RouterLink>
     </div>
   </section>
 

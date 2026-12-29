@@ -79,7 +79,6 @@ class AcmeAccount
     private ?AcmeServer $server = null;
 
     #[ORM\Column(type: Types::TEXT)]
-    #[Assert\NotBlank]
     #[Assert\Email]
     #[Assert\Length(max: 255)]
     #[Groups(['acme_account:read', 'acme_account:write'])]
@@ -145,10 +144,12 @@ class AcmeAccount
     /**
      * Last operation failure message (registration, rollover,
      * unregistration, recovery, import), written by the Python
-     * worker; null until an operation fails. Deliberately not exposed
-     * through the API serialization groups.
+     * worker; null until an operation fails. Exposed read-only so
+     * the UI can show it (tooltip on the error status); not writable
+     * through the API.
      */
     #[ORM\Column(type: Types::TEXT, nullable: true)]
+    #[Groups(['acme_account:read'])]
     private ?string $error = null;
 
     #[ORM\Column(name: 'created_at', type: TimestampTzImmutableType::NAME, options: ['default' => 'now()'])]
@@ -174,8 +175,9 @@ class AcmeAccount
     {
         $hasKid = null !== $this->eabKid && '' !== trim($this->eabKid);
         $hasHmac = null !== $this->eabHmac && '' !== trim($this->eabHmac);
+        $requiresEab = true === $this->server?->isEab();
 
-        if (null !== $this->server?->isEab()) {
+        if ($requiresEab) {
             if (!$hasKid) {
                 $context->buildViolation('This server requires an EAB key identifier (eabKid).')
                     ->atPath('eabKid')
@@ -187,7 +189,16 @@ class AcmeAccount
                     ->addViolation();
             }
 
+            // No email required: with EAB, some CAs (e.g. Actalis) reject
+            // an explicit --email; the worker registers without one and
+            // reads the address back from the created account.json.
             return;
+        }
+
+        if ('' === trim($this->email)) {
+            $context->buildViolation('An email address is required for this server.')
+                ->atPath('email')
+                ->addViolation();
         }
 
         if ($hasKid xor $hasHmac) {

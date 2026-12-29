@@ -13,6 +13,7 @@ const backLocation = { name: 'administration' }
 const providers = ref([])
 const usedById = ref({})
 const usedRequested = new Set()
+const togglingId = ref(null)
 const deletingId = ref(null)
 const loading = ref(false)
 const error = ref('')
@@ -73,6 +74,20 @@ async function fetchUsed(visible) {
   } catch (e) {
     missing.forEach((provider) => usedRequested.delete(provider.id))
     error.value = e.message
+  }
+}
+
+async function toggleStatus(provider) {
+  const nextStatus = provider.status === 'enable' ? 'disable' : 'enable'
+  togglingId.value = provider.id
+  error.value = ''
+  try {
+    const updated = await api.providers.update(provider.id, { status: nextStatus })
+    provider.status = updated?.status ?? nextStatus
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    togglingId.value = null
   }
 }
 
@@ -158,6 +173,7 @@ onMounted(load)
             </button>
           </th>
           <th>Name</th>
+          <th>Status</th>
           <th class="right">Actions</th>
         </tr>
       </thead>
@@ -165,11 +181,20 @@ onMounted(load)
         <tr v-for="provider in pageProviders" :key="provider.id">
           <td class="mono">{{ provider.code }}</td>
           <td>{{ provider.name }}</td>
+          <td><span class="badge" :class="provider.status === 'enable' ? 'badge-valid' : ''">{{ provider.status }}</span></td>
           <td class="right">
             <RouterLink class="btn btn-small" :to="parametersLocation(provider)">Info</RouterLink>
             <button
+              class="btn btn-small"
+              :disabled="togglingId === provider.id || deletingId === provider.id"
+              :title="provider.status === 'enable' ? 'Disable this provider' : 'Enable this provider'"
+              @click="toggleStatus(provider)"
+            >
+              {{ togglingId === provider.id ? 'Switching…' : provider.status === 'enable' ? 'Disable' : 'Enable' }}
+            </button>
+            <button
               class="btn btn-small btn-danger"
-              :disabled="usedById[provider.id] !== false || deletingId === provider.id"
+              :disabled="usedById[provider.id] !== false || deletingId === provider.id || togglingId === provider.id"
               :title="usedById[provider.id] ? 'Used by an organization' : undefined"
               @click="remove(provider)"
             >

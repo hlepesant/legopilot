@@ -2,9 +2,13 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { api } from '../api'
+import { isManager } from '../auth'
 import { formatDate, organizationName } from '../format'
 
 const route = useRoute()
+
+const backLocation = computed(() => (isManager.value ? { name: 'manager' } : { name: 'organizations' }))
+const backLabel = computed(() => (isManager.value ? 'Back to my organization' : 'Back to organizations'))
 
 const accounts = ref([])
 const organizations = ref([])
@@ -255,7 +259,7 @@ onMounted(load)
         :to="{ name: 'organization-account-import', params: { id: route.params.id } }"
       >Import account</RouterLink>
       <RouterLink class="btn btn-primary" :to="newAccountLocation">New account</RouterLink>
-      <RouterLink class="btn" :to="{ name: 'organizations' }">Back to organizations</RouterLink>
+      <RouterLink class="btn" :to="backLocation">{{ backLabel }}</RouterLink>
     </div>
   </section>
 
@@ -286,7 +290,11 @@ onMounted(load)
             </span>
           </td>
           <td>
-            <span class="badge" :class="`badge-${account.status}`">{{ account.status }}</span>
+            <span
+              class="badge"
+              :class="`badge-${account.status}`"
+              :title="account.status === 'error' ? (account.error || 'Unknown error') : undefined"
+            >{{ account.status }}</span>
             <span v-if="account.pendingInQueue" class="muted">(queue)</span>
             <span v-else-if="account.pendingImport" class="muted">(import)</span>
           </td>

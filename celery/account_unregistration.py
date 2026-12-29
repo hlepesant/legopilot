@@ -8,7 +8,8 @@ without touching the database row. The Celery worker consumer-step
 ``tasks.unregister_acme_account`` task handled here.
 
 The task loads the account (email, account key type, server) from the
-database, then runs::
+database, restores its ``account.json``/key files from the stored
+contents when they are missing on disk, then runs::
 
     lego accounts unregister --account-id <email> --email <email>
         --server <directory URL or shortcode>
@@ -46,6 +47,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import psycopg
 from psycopg.rows import dict_row
@@ -66,9 +68,12 @@ SELECT
     a.id                AS account_id,
     a.email,
     a.status,
+    a.account_json,
+    a.account_key,
     akt.type            AS account_key_type,
     s.shortcode         AS server_shortcode,
-    s.directory_url
+    s.directory_url,
+    s.directory_api
 FROM acme_accounts a
 INNER JOIN acme_key_types akt
     ON akt.id = a.key_type_id
@@ -88,6 +93,10 @@ DELETE FROM acme_accounts WHERE id = %(account_id)s
 MARK_UNREGISTERED_SQL = """
 UPDATE acme_accounts SET status = 'unregistered', error = %(error)s WHERE id = %(account_id)s
 """
+
+class TransientUnregistrationError(RuntimeError):
+    """Transient failure restoring account files: retry the task."""
+
 
 ALREADY_DEACTIVATED_MARKERS = (
     "already deactivated",
@@ -145,6 +154,51 @@ def lookup_account(account_id: int) -> dict[str, Any] | None:
         with connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute(LOAD_ACCOUNT_SQL, {"account_id": account_id})
             return cursor.fetchone()
+
+
+def _account_directory(details: dict[str, Any]) -> Path:
+    lego_path = Path(os.getenv("LEGO_PATH", "/app/.lego"))
+    host = details.get("directory_api") or ""
+    if not host and details.get("directory_url"):
+        host = urlparse(details["directory_url"]).hostname or ""
+    email = details["email"]
+    if host:
+        return lego_path / "accounts" / host / email
+    candidates = sorted((lego_path / "accounts").glob(f"*/{email}"))
+    return candidates[0] if candidates else lego_path / "accounts" / email
+
+
+def ensure_account_files(details: dict[str, Any]) -> None:
+    """Restore ``account.json``/key files from the stored contents.
+
+    Lego needs the existing account files on disk to unregister the
+    account. When they are missing (e.g. storage volume reset) but the
+    database still holds them, write them back under
+    ``<LEGO_PATH>/accounts/<server host>/<email>/`` (``account.json``
+    and ``<email>.key``); missing files without stored contents are
+    left for lego to fail on. Write failures are transient.
+    """
+    directory = _account_directory(details)
+    json_path = directory / "account.json"
+    key_path = directory / f"{details['email']}.key"
+
+    try:
+        if not json_path.is_file() and details.get("account_json") is not None:
+            directory.mkdir(parents=True, exist_ok=True)
+            json_path.write_text(
+                json.dumps(details["account_json"], indent="\t") + "\n",
+                encoding="utf-8",
+            )
+            print(f"Restored account file from database: {json_path}", flush=True)
+        if not key_path.is_file() and details.get("account_key"):
+            directory.mkdir(parents=True, exist_ok=True)
+            key_path.write_text(details["account_key"], encoding="utf-8")
+            key_path.chmod(0o600)
+            print(f"Restored account key file from database: {key_path}", flush=True)
+    except OSError as exc:
+        raise TransientUnregistrationError(
+            f"Cannot restore account files ({directory}): {exc}"
+        ) from exc
 
 
 def mark_error(account_id: int, error: str | None = None) -> None:
@@ -310,6 +364,8 @@ def process_unregistration(payload: Any) -> dict[str, Any]:
             flush=True,
         )
         return {"status": "error", "account_id": account_id, "reason": reason}
+
+    ensure_account_files(details)
 
     if not unregister_with_lego(details):
         reason = (

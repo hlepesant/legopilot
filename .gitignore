@@ -18,3 +18,4 @@
 .env
 .envrc
 .lego
+celery/__pycache__/

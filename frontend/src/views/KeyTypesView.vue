@@ -73,8 +73,10 @@ onMounted(load)
       <h2>ACME key types</h2>
       <p class="muted">{{ keyTypes.length }} key type(s)</p>
     </div>
-    <RouterLink class="btn btn-primary" :to="{ name: 'acme-key-types-new' }">New</RouterLink>
-    <RouterLink class="btn" :to="backLocation">Back to administration</RouterLink>
+    <div class="actions">
+      <RouterLink class="btn btn-primary" :to="{ name: 'acme-key-types-new' }">New</RouterLink>
+      <RouterLink class="btn" :to="backLocation">Back to administration</RouterLink>
+    </div>
   </section>
 
   <p v-if="error" class="alert alert-error">{{ error }}</p>

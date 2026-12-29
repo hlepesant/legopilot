@@ -10,6 +10,7 @@ use ApiPlatform\Metadata\ApiResource;
 use ApiPlatform\Metadata\Delete;
 use ApiPlatform\Metadata\Get;
 use ApiPlatform\Metadata\GetCollection;
+use ApiPlatform\Metadata\Patch;
 use ApiPlatform\Metadata\Post;
 use App\Repository\ProviderRepository;
 use App\State\ProviderDeleteProcessor;
@@ -31,6 +32,7 @@ use Symfony\Component\Validator\Constraints as Assert;
         new GetCollection(),
         new Get(),
         new Post(),
+        new Patch(),
         new Delete(processor: ProviderDeleteProcessor::class),
     ],
     normalizationContext: ['groups' => ['provider:read']],
@@ -39,9 +41,13 @@ use Symfony\Component\Validator\Constraints as Assert;
     // Reference catalog (a few hundred rows): return everything for selects.
     paginationEnabled: false,
 )]
-#[ApiFilter(SearchFilter::class, properties: ['code' => 'partial', 'name' => 'partial'])]
+#[ApiFilter(SearchFilter::class, properties: ['code' => 'partial', 'name' => 'partial', 'status' => 'exact'])]
 class Provider
 {
+    public const STATUS_ENABLE = 'enable';
+    public const STATUS_DISABLE = 'disable';
+
+    public const STATUSES = [self::STATUS_ENABLE, self::STATUS_DISABLE];
     #[ORM\Id]
     #[ORM\GeneratedValue(strategy: 'IDENTITY')]
     #[ORM\Column]
@@ -57,6 +63,11 @@ class Provider
     #[Assert\NotBlank]
     #[Groups(['provider:read', 'provider:write'])]
     private string $name = '';
+
+    #[ORM\Column(type: Types::STRING, length: 10, options: ['default' => self::STATUS_ENABLE])]
+    #[Assert\Choice(choices: self::STATUSES)]
+    #[Groups(['provider:read', 'provider:write'])]
+    private string $status = self::STATUS_ENABLE;
 
     public function getId(): ?int
     {
@@ -83,6 +94,18 @@ class Provider
     public function setName(string $name): static
     {
         $this->name = $name;
+
+        return $this;
+    }
+
+    public function getStatus(): string
+    {
+        return $this->status;
+    }
+
+    public function setStatus(string $status): static
+    {
+        $this->status = $status;
 
         return $this;
     }

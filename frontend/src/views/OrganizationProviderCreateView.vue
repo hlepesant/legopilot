@@ -49,7 +49,7 @@ onMounted(async () => {
   try {
     const [organizationData, providerList] = await Promise.all([
       api.organizations.get(route.params.id),
-      api.providers.list(),
+      api.providers.list({ status: 'enable' }),
     ])
     organization.value = organizationData
     providers.value = providerList

@@ -6,8 +6,10 @@ The creation form persists nothing: Symfony publishes the form data to the
 consumer-step (see ``tasks.py``) converts each raw message into the
 ``tasks.register_acme_account`` task; it resolves the catalogue labels
 (key type, server shortcode and ``directory_api``), runs
-``lego accounts register``, reads the account JSON file and key file
-created by lego under ``/app/.lego/accounts/``, and only then inserts the
+``lego accounts register`` (without ``--email`` for EAB servers, whose
+address is read back from the created account JSON), reads the account
+JSON file and key file created by lego under ``/app/.lego/accounts/``,
+and only then inserts the
 corresponding row into ``acme_accounts`` (with that JSON in
 ``account_json`` and that key in ``account_key``). Lego registration is
 attempted up to 3 times, 20 seconds apart; on success the row is inserted
@@ -35,6 +37,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import psycopg
 from kombu import Connection as KombuConnection
@@ -86,6 +89,8 @@ SELECT
     (SELECT type FROM acme_key_types WHERE id = %(key_type_id)s) AS key_type,
     (SELECT shortcode FROM acme_servers WHERE id = %(server_id)s) AS server_shortcode,
     (SELECT directory_api FROM acme_servers WHERE id = %(server_id)s) AS directory_api,
+    (SELECT directory_url FROM acme_servers WHERE id = %(server_id)s) AS directory_url,
+    (SELECT eab FROM acme_servers WHERE id = %(server_id)s) AS server_eab,
     EXISTS (SELECT 1 FROM organizations WHERE id = %(organization_id)s) AS organization_exists
 """
 
@@ -152,10 +157,16 @@ def validate_registration(payload: Any) -> dict[str, Any]:
             raise ValueError(f"{field}: positive integer not found in {payload!r}")
         registration[field] = value
 
+    # The email may be empty: for EAB servers the registration runs
+    # without one and the address is recovered from the created
+    # account.json (see process_registration). Non-EAB servers are
+    # checked against the catalogue below.
     email = payload.get("email")
-    if not isinstance(email, str) or not email.strip():
+    if email is None:
+        email = ""
+    if not isinstance(email, str):
         raise ValueError(f"Invalid email in message: {payload!r}")
-    registration["email"] = email
+    registration["email"] = email.strip()
 
     accept_tos = payload.get("acceptTos")
     if not isinstance(accept_tos, bool):
@@ -251,9 +262,10 @@ def register_account(
     caller then inserts the row with status ``error`` and that
     message in its ``error`` column).
     """
+    label = email or server_shortcode
     if not accept_tos:
         raise PermanentRegistrationError(
-            f"TOS not accepted for {email}: registration impossible"
+            f"TOS not accepted for {label}: registration impossible"
         )
 
     lego_binary = os.getenv("LEGO_BINARY", "lego")
@@ -266,10 +278,15 @@ def register_account(
         "accounts",
         "register",
         "--accept-tos",
-        "--email", email,
         "--key-type", key_type,
         "--server", server_shortcode,
     ]
+    # No --email for EAB registrations (empty email): some CAs (e.g.
+    # Actalis) identify the account from the EAB credentials alone and
+    # reject an explicit email. The address is read back afterwards
+    # from the created account.json.
+    if email:
+        command += ["--email", email]
     if eab_kid is not None and eab_hmac is not None:
         command += ["--eab", "--eab.kid", eab_kid, "--eab.hmac", eab_hmac]
 
@@ -315,7 +332,7 @@ def register_account(
 
         print(
             f"Lego registration failed (attempt {attempt}/{max_attempts}) "
-            f"for {email}: {failure}",
+            f"for {label}: {failure}",
             file=sys.stderr,
             flush=True,
         )
@@ -414,6 +431,69 @@ def load_account_key(email: str, directory_api: str | None) -> str | None:
 
 def _glob_escape(value: str) -> str:
     return "".join(f"[{char}]" if char in "*?[]" else char for char in value)
+
+
+def _account_json_candidates(catalog: dict[str, Any]) -> list[Path]:
+    """Existing ``account.json`` files under the server folder(s), newest first."""
+    accounts_root = Path(os.getenv("LEGO_PATH", "/app/.lego")) / "accounts"
+    host = catalog.get("directory_api") or ""
+    if not host and catalog.get("directory_url"):
+        host = urlparse(catalog["directory_url"]).hostname or ""
+    roots = []
+    if host:
+        roots.append(accounts_root / host)
+    if catalog.get("server_shortcode"):
+        roots.append(accounts_root / catalog["server_shortcode"])
+
+    paths: list[Path] = []
+    for root in dict.fromkeys(roots):
+        if root.is_dir():
+            paths.extend(root.glob("*/account.json"))
+
+    return sorted(set(paths), key=_modified_at, reverse=True)
+
+
+def _modified_at(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _recover_email(
+    catalog: dict[str, Any],
+    known_paths: dict[Path, float],
+    allow_fallback: bool,
+) -> str | None:
+    """Email of the account just created by lego, read from its JSON file.
+
+    EAB registrations run without ``--email``, so the account folder is
+    unknown beforehand: look at the ``account.json`` files created or
+    modified since ``known_paths`` ({path: mtime} taken before registering)
+    and return their ``email`` (or ``id``) field. Only on success
+    (``allow_fallback``) may the most recently modified pre-existing file
+    be used; on failure, attributing an older account's address to this
+    attempt would insert an error row for the wrong account.
+    """
+    candidates = [
+        path
+        for path in _account_json_candidates(catalog)
+        if known_paths.get(path) != _modified_at(path)
+    ]
+    if not candidates and allow_fallback:
+        candidates = _account_json_candidates(catalog)
+    for path in candidates:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        email = str(data.get("email") or data.get("id") or "").strip()
+        if email:
+            print(f"Recovered account email from {path}: {email}", flush=True)
+            return email
+    return None
 
 
 def insert_account(
@@ -549,6 +629,26 @@ def process_registration(payload: Any) -> dict[str, Any]:
         )
 
     catalog = lookup_catalog(registration)
+    requires_eab = bool(catalog.get("server_eab"))
+    if requires_eab:
+        # Register without --email (EAB credentials identify the
+        # account) and read the address back from the account.json
+        # created by lego, below.
+        registration["email"] = ""
+    elif not registration["email"]:
+        raise PermanentRegistrationError(
+            "email is required for a server that does not require EAB: "
+            f"{registration}"
+        )
+
+    # Snapshot before registering so the EAB recovery below can tell the
+    # newly created account.json from pre-existing accounts.
+    known_account_jsons = (
+        {path: _modified_at(path) for path in _account_json_candidates(catalog)}
+        if requires_eab
+        else {}
+    )
+
     registered, registration_failure = register_account(
         email=registration["email"],
         key_type=catalog["key_type"],
@@ -557,6 +657,25 @@ def process_registration(payload: Any) -> dict[str, Any]:
         eab_kid=eab_kid,
         eab_hmac=eab_hmac,
     )
+
+    if requires_eab:
+        recovered_email = _recover_email(
+            catalog, known_account_jsons, allow_fallback=registered
+        )
+        if recovered_email:
+            registration["email"] = recovered_email
+        elif registered:
+            raise TransientAccountProcessingError(
+                "Lego registration succeeded but no account JSON/email "
+                f"found for EAB server {catalog['server_shortcode']}"
+            )
+        else:
+            # No email to key the error row on (email is NOT NULL).
+            raise PermanentRegistrationError(
+                "Lego registration failed after "
+                f"{_lego_max_attempts()} attempts for EAB server "
+                f"{catalog['server_shortcode']}: {registration_failure}"
+            )
 
     try:
         account_json = load_account_json(

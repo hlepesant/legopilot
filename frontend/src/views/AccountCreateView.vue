@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../api'
 
@@ -22,6 +22,12 @@ const form = reactive({
 const selectedServerRequiresEab = computed(() =>
   servers.value.some((server) => `/api/acme_servers/${server.id}` === form.server && server.eab),
 )
+
+// EAB servers register with lego's default account email: pre-fill it
+// (read-only) so the request also reads naturally while it is pending.
+watch(selectedServerRequiresEab, (requiresEab) => {
+  form.email = requiresEab ? 'noemail@example.com' : ''
+})
 const violations = ref({})
 const saving = ref(false)
 const error = ref('')
@@ -74,6 +80,9 @@ async function submit() {
   error.value = ''
   try {
     await api.acmeAccounts.create({
+      // With EAB, registration runs without an email (some CAs reject
+      // one); the worker reads it back from the created account.json.
+      // The pre-filled default is only for display (form + pending list).
       email: form.email,
       organization: form.organization,
       server: form.server,
@@ -112,7 +121,19 @@ async function submit() {
     <div class="grid">
       <div class="field">
         <label for="account-email">Email</label>
-        <input id="account-email" v-model="form.email" type="email" required maxlength="255" autofocus />
+        <input
+          id="account-email"
+          v-model="form.email"
+          type="email"
+          :required="!selectedServerRequiresEab"
+          :readonly="selectedServerRequiresEab"
+          :placeholder="selectedServerRequiresEab ? 'Recovered from the created account' : undefined"
+          maxlength="255"
+          autofocus
+        />
+        <p v-if="selectedServerRequiresEab" class="muted">
+          This server requires EAB: the email is recovered from the account created on the server.
+        </p>
         <p v-if="violations.email" class="field-error">{{ violations.email }}</p>
       </div>
       <input type="hidden" v-model="form.organization" />

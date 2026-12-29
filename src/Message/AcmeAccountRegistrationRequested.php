@@ -36,8 +36,8 @@ final readonly class AcmeAccountRegistrationRequested
         $keyTypeId = $account->getKeyType()?->getId();
         $serverId = $account->getServer()?->getId();
 
-        if (null === $organizationId || null === $keyTypeId || null === $serverId || '' === $account->getEmail()) {
-            throw new LogicException('An ACME account registration requires an organization, a key type, a server and an email.');
+        if (null === $organizationId || null === $keyTypeId || null === $serverId) {
+            throw new LogicException('An ACME account registration requires an organization, a key type and a server.');
         }
 
         $eabKid = $account->getEabKid();

@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { defaultRoute, isAdmin, isAuthenticated } from './auth'
+import { currentUser, defaultRoute, isAdmin, isAuthenticated, isManager, isMember } from './auth'
 import AccountCreateView from './views/AccountCreateView.vue'
 import AccountImportView from './views/AccountImportView.vue'
 import ApiKeyCreateView from './views/ApiKeyCreateView.vue'
@@ -12,6 +12,7 @@ import CertificateRequestsView from './views/CertificateRequestsView.vue'
 import KeyTypeCreateView from './views/KeyTypeCreateView.vue'
 import KeyTypesView from './views/KeyTypesView.vue'
 import LoginView from './views/LoginView.vue'
+import ManagerView from './views/ManagerView.vue'
 import OrganizationCreateView from './views/OrganizationCreateView.vue'
 import OrganizationEditView from './views/OrganizationEditView.vue'
 import OrganizationProviderCreateView from './views/OrganizationProviderCreateView.vue'
@@ -32,6 +33,7 @@ const router = createRouter({
   routes: [
     { path: '/login', name: 'login', component: LoginView },
     { path: '/', redirect: () => defaultRoute() },
+    { path: '/manager', name: 'manager', component: ManagerView },
     { path: '/organizations', name: 'organizations', component: OrganizationsView },
     {
       path: '/organizations/new',
@@ -133,6 +135,35 @@ const router = createRouter({
   ],
 })
 
+// Organization-scoped sections a manager may manage for their own organization.
+const MANAGER_ROUTES = new Set([
+  'manager',
+  'organization-users',
+  'organization-user-edit',
+  'organization-providers',
+  'organization-provider-new',
+  'organization-provider-info',
+  'organization-accounts',
+  'organization-account-new',
+  'organization-account-import',
+  'organization-certificate-request',
+  'organization-certificate-request-new',
+  'organization-certificate-request-show',
+  'organization-tokens',
+  'organization-tokens-new',
+])
+
+// The only section a member may access: their organization's certificates.
+const MEMBER_ROUTES = new Set([
+  'organization-certificate-request',
+  'organization-certificate-request-new',
+  'organization-certificate-request-show',
+])
+
+function isOwnOrganization(to) {
+  return String(currentUser.value?.organization ?? '') === String(to.params.id ?? '')
+}
+
 router.beforeEach((to) => {
   if (to.name !== 'login' && !isAuthenticated.value) {
     return { name: 'login', query: to.fullPath !== '/' ? { redirect: to.fullPath } : {} }
@@ -142,6 +173,27 @@ router.beforeEach((to) => {
   }
   if (to.meta.requiresAdmin && !isAdmin.value) {
     return defaultRoute()
+  }
+  if (to.name === 'manager' && !isManager.value) {
+    return defaultRoute()
+  }
+  if (isManager.value) {
+    // The global "new user" page is reached from an organization's users page
+    // with ?organization=/api/organizations/<id>: allow it for their own only.
+    const userNewOwnOrganization =
+      to.name === 'user-new' &&
+      to.query.organization === `/api/organizations/${currentUser.value?.organization}`
+    if (
+      (!MANAGER_ROUTES.has(to.name) && !userNewOwnOrganization) ||
+      (to.params.id !== undefined && !isOwnOrganization(to))
+    ) {
+      return defaultRoute()
+    }
+  }
+  if (isMember.value) {
+    if (!MEMBER_ROUTES.has(to.name) || !isOwnOrganization(to)) {
+      return defaultRoute()
+    }
   }
 })
 

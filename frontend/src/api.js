@@ -77,6 +77,7 @@ export const api = {
     list: (params) => request(`/providers${query(params)}`),
     get: (id) => request(`/providers/${id}`),
     create: (data) => request('/providers', { method: 'POST', body: JSON.stringify(data) }),
+    update: (id, data) => request(`/providers/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
     remove: (id) => request(`/providers/${id}`, { method: 'DELETE' }),
     used: (id) => request(`/providers/${id}/used`),
   },

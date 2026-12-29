@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS users (
   username         text        NOT NULL UNIQUE,
   email            text        NOT NULL UNIQUE,  -- adresse de connexion / notification
   password         text        NOT NULL,         -- hash (bcrypt/argon2), jamais le mot de passe en clair
-  role             text        NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member')),
+  role             text        NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'manager', 'member')),
   status           text        NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
   created_at       timestamptz NOT NULL DEFAULT now()
 );
@@ -35,9 +35,10 @@ CREATE INDEX IF NOT EXISTS users_organization_id_idx ON users (organization_id);
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS acme_providers (
-  id    integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  code  text NOT NULL UNIQUE,  -- valeur passée à `lego --dns <code>`
-  name  text NOT NULL UNIQUE   -- libellé affiché
+  id     integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  code   text NOT NULL UNIQUE,  -- valeur passée à `lego --dns <code>`
+  name   text NOT NULL UNIQUE,  -- libellé affiché
+  status varchar(10) NOT NULL DEFAULT 'enable' CHECK (status IN ('enable', 'disable'))
 );
 
 -- Variables d'environnement attendues par lego pour le provider.

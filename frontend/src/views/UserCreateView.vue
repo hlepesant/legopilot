@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../api'
+import { currentUser, isAdmin, isManager } from '../auth'
 
 const route = useRoute()
 const router = useRouter()
@@ -16,6 +17,12 @@ const error = ref('')
 // e.g. set by the "Users" action on the organizations page.
 const organizationFilter = computed(() =>
   typeof route.query.organization === 'string' ? route.query.organization : '',
+)
+
+const cancelLocation = computed(() =>
+  isManager.value
+    ? { name: 'organization-users', params: { id: currentUser.value.organization } }
+    : { name: 'users' },
 )
 
 onMounted(async () => {
@@ -41,7 +48,11 @@ async function submit() {
       role: form.role,
       organization: form.organization,
     })
-    await router.push({ name: 'users' })
+    await router.push(
+      isManager.value
+        ? { name: 'organization-users', params: { id: currentUser.value.organization } }
+        : { name: 'users' },
+    )
   } catch (e) {
     if (e instanceof ApiError) {
       violations.value = Object.fromEntries(e.violations.map((v) => [v.propertyPath, v.message]))
@@ -94,7 +105,8 @@ async function submit() {
         <label for="user-role">Role</label>
         <select id="user-role" v-model="form.role">
           <option value="member">member</option>
-          <option value="admin">admin</option>
+          <option value="manager">manager</option>
+          <option value="admin" :disabled="!isAdmin">admin</option>
         </select>
         <p v-if="violations.role" class="field-error">{{ violations.role }}</p>
       </div>
@@ -107,7 +119,7 @@ async function submit() {
       <button type="submit" class="btn btn-primary" :disabled="saving || !form.organization">
         {{ saving ? 'Creating…' : 'Create user' }}
       </button>
-      <RouterLink class="btn" to="/users">Cancel</RouterLink>
+      <RouterLink class="btn" :to="cancelLocation">Cancel</RouterLink>
     </div>
   </form>
 </template>

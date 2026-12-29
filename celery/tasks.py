@@ -64,6 +64,7 @@ from account_recovery import (
     validate_recovery,
 )
 from account_unregistration import (
+    TransientUnregistrationError,
     process_unregistration,
     validate_unregistration,
 )
@@ -238,7 +239,7 @@ def unregister_acme_account(self, data: dict[str, Any]) -> dict[str, Any]:
     """
     try:
         return process_unregistration(data)
-    except psycopg.Error as exc:
+    except (TransientUnregistrationError, psycopg.Error) as exc:
         raise self.retry(
             exc=exc, countdown=_retry_countdown(), max_retries=None
         )

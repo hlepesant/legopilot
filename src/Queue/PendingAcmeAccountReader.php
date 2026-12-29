@@ -48,6 +48,9 @@ final class PendingAcmeAccountReader
     private const IMPORT_PENDING_QUEUE_NAME = 'acme_accounts_import_pending';
     private const MANAGEMENT_PORT = 15672;
     private const MAX_PEEKED_MESSAGES = 100;
+    // Lego's default account email for EAB registrations (no --email):
+    // displayed for pending requests that carry no email yet.
+    private const DEFAULT_EAB_EMAIL = 'noemail@example.com';
 
     public function __construct(
         #[Autowire(service: 'messenger.transport.acme_accounts')]
@@ -241,8 +244,10 @@ final class PendingAcmeAccountReader
         $acceptTos = $payload['acceptTos'] ?? ($pendingImport ? true : null);
 
         if (!\is_int($organizationId) || !\is_int($keyTypeId) || !\is_int($serverId)
-            || !\is_string($email) || '' === $email || !\is_bool($acceptTos)) {
+            || !\is_string($email) || !\is_bool($acceptTos)) {
             // Legacy payloads ({"accountId": ...}) and invalid messages are skipped.
+            // An empty email is kept: it is an EAB registration, whose
+            // pending item is displayed with the default EAB email.
             return null;
         }
 
@@ -256,7 +261,7 @@ final class PendingAcmeAccountReader
     {
         return [
             'id' => null,
-            'email' => $email,
+            'email' => '' === $email ? self::DEFAULT_EAB_EMAIL : $email,
             'organization' => '/api/organizations/'.$organizationId,
             'server' => '/api/acme_servers/'.$serverId,
             'keyType' => '/api/acme_key_types/'.$keyTypeId,

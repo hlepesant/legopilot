@@ -2,9 +2,13 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { api, ApiError } from '../api'
+import { isManager, isMember } from '../auth'
 import { formatDate } from '../format'
 
 const route = useRoute()
+
+const backLocation = computed(() => (isManager.value ? { name: 'manager' } : { name: 'organizations' }))
+const backLabel = computed(() => (isManager.value ? 'Back to my organization' : 'Back to organizations'))
 
 const KEY_TYPES = ['ec256', 'ec384', 'rsa2048', 'rsa3072', 'rsa4096', 'rsa8192']
 const REQUEST_STATUSES = ['pending', 'processing', 'valid', 'error']
@@ -359,7 +363,7 @@ onMounted(async () => {
         class="btn btn-primary"
         :to="{ name: 'organization-certificate-request-new', params: { id: route.params.id } }"
       >New certificate request</RouterLink>
-      <RouterLink class="btn" :to="{ name: 'organizations' }">Back to organizations</RouterLink>
+      <RouterLink v-if="!isMember" class="btn" :to="backLocation">{{ backLabel }}</RouterLink>
     </div>
   </section>
 
