@@ -1,4 +1,8 @@
-# Lego Pilot
+<p align="center">
+  <img src="LegoPilot_logo02.png" alt="Lego Pilot logo" width="200">
+</p>
+
+<h1 align="center">Lego Pilot</h1>
 
 ACME certificate management application (Let's Encrypt type) based on
 [lego](https://go-acme.github.io/lego/) using **DNS-01**:
