@@ -1,4 +1,4 @@
-# Lego Web Management
+# Lego Pilot
 
 Application de gestion de certificats ACME (type Let's Encrypt) basée sur
 [lego](https://go-acme.github.io/lego/) en **DNS-01** :

@@ -1,5 +1,5 @@
 api_platform:
-    title: Lego Web Management API
+    title: Lego Pilot API
     description: >
         Manage organizations and users (see sql/lego.sql).
     version: 1.0.0

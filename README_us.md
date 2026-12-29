@@ -1,4 +1,4 @@
-# Lego Web Management
+# Lego Pilot
 
 ACME certificate management application (Let's Encrypt type) based on
 [lego](https://go-acme.github.io/lego/) using **DNS-01**:

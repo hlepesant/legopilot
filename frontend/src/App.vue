@@ -47,7 +47,7 @@ function logout() {
       <div class="brand sidebar-brand">
         <span class="logo">L</span>
         <div>
-          <h1>Lego Web Management</h1>
+          <h1>Lego Pilot</h1>
           <p class="subtitle">Organizations &amp; providers</p>
         </div>
       </div>
@@ -78,7 +78,7 @@ function logout() {
 
     <div class="app-main-wrapper">
       <header class="topbar">
-        <h1 v-if="route.name === 'login'" class="topbar-title">Lego Web Management</h1>
+        <h1 v-if="route.name === 'login'" class="topbar-title">Lego Pilot</h1>
         <div class="topbar-actions">
           <button
             type="button"
