@@ -17,19 +17,22 @@ ACME certificate management application (Let's Encrypt type) based on
 - **organization API keys** allowing an external system to download a
   certificate and its key with a simple authenticated cURL request.
 
-The web interface lets an administrator manage organizations and the
-reference data (ACME servers, key types, provider catalog); a member user
-lands directly on the certificate requests of their organization.
+The web interface adapts access to the signed-in user's role: an
+**administrator** sees every organization and the Administration page
+(reference data: ACME servers, key types, provider catalog); a **manager**
+lands on their organization's page (tiles: Accounts, Users, Providers,
+Certificates, Tokens) with no access to Administration; a **member** only
+accesses their organization's certificates.
 
 ## Architecture
 
 | Component | Role | Access |
 |---|---|---|
-| **Frontend** (`frontend/`) | Vue 3 + Vite + Vue Router SPA: organizations, users, ACME accounts, requests/certificates, tokens. Also acts as the `/api` termination point in dev (proxy to the backend). | http://localhost:5173 |
+| **Frontend** (`frontend/`) | Vue 3 + Vite + Vue Router SPA (AdminLTE style, persisted light/dark themes): organizations, users, ACME accounts, requests/certificates, tokens. Also acts as the `/api` termination point in dev (proxy to the backend). | http://localhost:5173 |
 | **Backend** (`src/`, `config/`) | Symfony 7.4 + API Platform 5 API: entity CRUD, JWT, validation, publishing of business messages to RabbitMQ. It never touches the lego storage. | http://localhost:8000/api (Swagger: `/api/docs`) |
 | **PostgreSQL 17** | Single database. The schema of record is `sql/lego.sql` (Doctrine does not manage the schema: no Doctrine migrations, see `sql/migrations/` for existing databases). | host: `localhost:5433` |
 | **RabbitMQ** | Bus between the backend and the worker: one fanout exchange/queue per type of asynchronous operation (see the queue table below). Management UI: http://localhost:15672 (`lego`/`lego`). | `localhost:5672` |
-| **Celery** (`celery/`) | Single Python worker (pinned lego **5.10.3** in the image). It actually runs lego (register, run/renew/revoke, keyrollover, unregister), reads/writes the `lego_data` volume (`/app/.lego`: accounts, certificates, archives) and updates the database. Provider variables are read from the database and decrypted at execution time. | logs: `docker compose logs -f celery` |
+| **Celery** (`celery/`) | Single Python worker (pinned lego **5.10.3** in the image). It actually runs lego (register, run/renew/revoke, keyrollover, unregister, recover, import), reads/writes the `lego_data` volume (`/app/.lego`: accounts, certificates, archives) and updates the database. Provider variables are read from the database and decrypted at execution time. | logs: `docker compose logs -f celery` |
 
 Flow of an asynchronous operation (certificate creation, for example):
 
@@ -51,12 +54,16 @@ from the database by id.
 
 - Organizations are **soft-deleted** (`status = 'deleted'`, hidden by the
   API); only administrators can create them.
-- Users, active or disabled (a disabled account cannot log in); passwords
-  are bcrypt-hashed and never returned by the API.
-- Read-only lego DNS provider catalog; per organization, a provider
-  configuration can be associated with parameter values: secret values are
-  **encrypted at rest** (libsodium secretbox, `APP_ENCRYPTION_KEY` shared
-  between backend and worker).
+- Users, active or disabled (a disabled account cannot log in); roles
+  `admin`, `manager`, `member` (see the access rules above); passwords are
+  bcrypt-hashed and never returned by the API.
+- Lego DNS provider catalog: every provider has an `enable`/`disable`
+  status (Enable/Disable button on the Administration providers page; a
+  disabled provider is no longer offered when associating a provider to an
+  organization); per organization, a provider configuration can be
+  associated with parameter values: secret values are **encrypted at rest**
+  (libsodium secretbox, `APP_ENCRYPTION_KEY` shared between backend and
+  worker).
 
 ### ACME accounts
 
@@ -64,22 +71,34 @@ Registration persists nothing on the PHP side: the form publishes a message
 and the worker runs `lego accounts register`, reads back the account files
 and inserts the row (`ready`, or `error` after exhausted attempts). Accounts
 waiting in the queue remain visible in the accounts list (marked "(queue)").
+For a server with **EAB** (e.g. Actalis, ZeroSSL), registration runs
+**without an email address** (`--email` omitted, which some CAs reject):
+the default `noemail@example.com` address is pre-filled and read-only in
+the creation and import forms, and the worker reads the effective address
+back from the created `account.json` before inserting the row. In the
+list, hovering an `error` status shows the last failure message (the
+`error` field, exposed read-only by the API).
 
 - **Key rollover** (list button): the account goes to `pending`, the worker
   runs `lego accounts keyrollover` (same key type), stores the new key and
   flips the status back to `ready` + sets `updated_at`; on failure, status
   `error`.
-- **Unregister** (list button): the worker runs `lego accounts unregister`
+- **Unregister** (list button): the worker first restores the
+  `account.json`/`<email>.key` files from `account_json`/`account_key` when
+  missing, then runs `lego accounts unregister --path /app/.lego`
   (deactivation at the CA + file archiving); on success the row is
   **deleted**, on failure it is kept with status `error`. An account used
   by a certificate request is refused (`409`).
-- **`unregistered` account** (legacy rows kept by an earlier behavior): the only action offered is **Delete** — **Recover** (the
-  private key is restored from the database into
-  `.lego/accounts/<server>/<email>/<email>.key`, then
-  `lego accounts recover` resolves it at the CA; back to `ready`, or back
-  to `unregistered` on failure — a CA deactivation is irreversible at
-  Let's Encrypt) and **Delete** (permanent deletion: `.lego/accounts`
-  files, then the row, via the worker).
+- **Import** (list button): import an account already registered at the CA
+  from its private key (pasted in the form) — asynchronous processing like
+  registration, row inserted afterwards as `ready` or `error`.
+- **`unregistered` account** (legacy rows kept by an earlier behavior): the
+  only action offered is **Delete** (permanent deletion: `.lego/accounts`
+  files, then the row, via the worker). The recover endpoint
+  (`POST /api/acme_accounts/{id}/recover`, key restored from the database +
+  `lego accounts recover`) remains available via the API for accounts still
+  active at the CA, but is no longer exposed in the list — a CA
+  deactivation is irreversible at Let's Encrypt.
 
 ### Certificates
 
@@ -143,6 +162,7 @@ command in a popup.
 | `acme_accounts_to_rollover` | `tasks.rollover_acme_account_key` | `lego accounts keyrollover`, new key stored in the database |
 | `acme_accounts_to_unregister` | `tasks.unregister_acme_account` | `lego accounts unregister`, row deleted on success |
 | `acme_accounts_to_recover` | `tasks.recover_acme_account` | key restored from the database + `lego accounts recover`, status `ready` |
+| `acme_accounts_to_import` | `tasks.import_acme_account` | import of an existing account from its private key (`lego accounts recover`), row inserted as `ready`/`error` |
 | `acme_accounts_to_delete` | `tasks.delete_acme_account_files` | permanent deletion (files, then the row) |
 | `acme_certificate_requests` | `tasks.acme_certificate_requests` | `lego run` (creation), certificate inserted |
 | `acme_certificates_to_renew` | `tasks.renew_certificate` | `lego run --renew-force`, new certificate row appended |
@@ -188,8 +208,9 @@ After changing `celery/`: `docker compose build celery && docker compose up -d c
 ```text
 organizations (id, name UNIQUE, status active|deleted, created_at)
 users         (organization_id FK, username/email UNIQUE, password hash,
-               role admin|member, status active|disabled)
-acme_providers + acme_provider_parameters   -- lego catalog (252 providers)
+               role admin|manager|member, status active|disabled)
+acme_providers (code, name, status enable|disable) + acme_provider_parameters
+                                              -- lego catalog (252 providers)
 organization_acme_providers (+ parameters)  -- DNS configuration per organization;
                                               -- secrets encrypted (value XOR encrypted_value)
 acme_servers (shortcode, directory_url/api, status enable|disable,
@@ -197,7 +218,7 @@ acme_servers (shortcode, directory_url/api, status enable|disable,
 acme_key_types (type EC256/RSA2048…, status enable|disable)
 acme_accounts (organization, key_type, server, email, accepttos,
                status pending|ready|error|unregistered, account_json, account_key,
-               eab_kid, eab_hmac (encrypted),
+               eab_kid, eab_hmac (encrypted), error = last failure message,
                created_at, updated_at = last key rollover)
 acme_certificate_requests (organization, organization_provider, account,
                domain, sans[], key_type, status pending|processing|valid|error)
@@ -220,10 +241,12 @@ databases in `sql/migrations/` (to be applied manually, see file headers).
 | POST | `/api/login` | Email + password → JWT |
 | GET | `/api/me` | Current user |
 | CRUD | `/api/organizations`, `/api/users` | Organizations / users |
-| GET | `/api/providers`, `/api/provider_parameters` | Lego catalog (read-only) |
+| GET/POST/PATCH/DELETE | `/api/providers` | Lego catalog (with `enable`/`disable` status, toggled via PATCH) |
+| GET/POST | `/api/provider_parameters` | Catalog provider parameters |
 | CRUD | `/api/organization_providers`, `/api/organization_provider_parameters` | DNS configuration per organization |
 | CRUD | `/api/acme_servers`, `/api/acme_key_types` | CA / key type reference data (with status) |
-| GET/POST/DELETE | `/api/acme_accounts` (+ `rollover-key`, `recover`) | ACME accounts; creation/rollover/recover via queue, asynchronous unregistration, then deletion of the row on success, permanent deletion of an unregistered account via queue |
+| GET/POST/DELETE | `/api/acme_accounts` (+ `rollover-key`, `recover`, `import`) | ACME accounts; creation/rollover/recover/import via queue, asynchronous unregistration, then deletion of the row on success, permanent deletion of an unregistered account via queue |
+| GET | `/api/pending_acme_accounts` | Accounts waiting in the queues (list "pending" display) |
 | CRUD | `/api/certificate_requests` (+ `POST …/{id}/renew`) | Certificate requests; asynchronous renewal |
 | CRUD | `/api/certificates` (+ `POST …/{id}/revoke`, `GET …/{id}/download/{file}`, `GET …/{id}/download-archive`) | Issued certificates |
 | CRUD | `/api/api_keys`, `/api/api_key_certificate_requests` | Organization API keys and their links |
@@ -269,7 +292,7 @@ tests/Api/                Functional API tests
 - **Lego storage**: the `lego_data` volume holds the worker's accounts,
   certificates and archives; essential contents are also stored in the
   database (`account_key`, certificate `*_content` columns), which lets the
-  worker restore missing files before a rollover/revocation.
+  worker restore missing files before a rollover/revocation/unregistration.
 - **Schema synchronization**: `sql/lego.sql` only creates missing objects;
   on an existing database, apply the matching script from `sql/migrations/`
   instead of recreating the volume.
