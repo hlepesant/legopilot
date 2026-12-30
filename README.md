@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="logos/LegoPilot_logo03.png" alt="Logo Lego Pilot" width="200">
+  <img src="logos/LegoPilot_logo04.png" alt="Logo Lego Pilot" width="200">
 </p>
 
 <h1 align="center">Lego Pilot</h1>
