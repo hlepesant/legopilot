@@ -819,6 +819,13 @@ select:focus {
   max-width: 380px;
 }
 
+.login-logo {
+  display: block;
+  width: 140px;
+  height: auto;
+  margin: 0 auto;
+}
+
 .login-card .field input {
   width: 100%;
 }
