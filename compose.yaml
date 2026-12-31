@@ -95,11 +95,31 @@ services:
       # Override in the project .env, e.g. LEGO_DNS_RESOLVERS=9.9.9.9:53.
       LEGO_DNS_RESOLVERS: ${LEGO_DNS_RESOLVERS:-1.1.1.1:53,8.8.8.8:53}
       LEGO_PATH: /app/.lego
+      # Automatic renewals: a certificate whose latest expiry is within
+      # this many days is queued for renewal by the weekly Beat scan.
+      CERT_RENEWAL_THRESHOLD_DAYS: ${CERT_RENEWAL_THRESHOLD_DAYS:-30}
+      CERT_RENEWAL_BATCH_SIZE: ${CERT_RENEWAL_BATCH_SIZE:-50}
     volumes:
       - lego_data:/app/.lego
     depends_on:
       database:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+  # Single Celery Beat scheduler (must remain a single instance): fires
+  # tasks.schedule_certificate_renewals every Monday at 03:00 UTC
+  # (beat_schedule in celery/tasks.py). It only publishes the scan task
+  # to the broker; the worker above executes it. The schedule file is
+  # persisted on a volume so restarts keep the last-run times.
+  celery-beat:
+    build: celery/.
+    restart: unless-stopped
+    command: ["celery", "-A", "tasks", "beat", "--loglevel=${CELERY_LOG_LEVEL:-INFO}", "--schedule=/app/beat-data/celerybeat-schedule"]
+    environment:
+      CELERY_BROKER_URL: amqp://lego:lego@rabbitmq:5672//
+    volumes:
+      - celery_beat_data:/app/beat-data
+    depends_on:
       rabbitmq:
         condition: service_healthy
 
@@ -111,6 +131,7 @@ volumes:
   database_data:
   frontend_node_modules:
   lego_data:
+  celery_beat_data:
   rabbitmq-lib:
     driver: local
   rabbitmq-log:

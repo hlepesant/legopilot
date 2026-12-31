@@ -39,7 +39,7 @@ RUN addgroup -S celery && \
 # Storage of the lego account data (keys): persisted via the lego_data
 # volume in compose.yaml; pre-create it with the right owner so the
 # named volume inherits celery ownership on first mount.
-RUN mkdir -p /app/.lego && chown celery:celery /app/.lego
+RUN mkdir -p /app/.lego /app/beat-data && chown celery:celery /app/.lego /app/beat-data
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

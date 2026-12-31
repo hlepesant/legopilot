@@ -1,5 +1,7 @@
 # Worker Celery / RabbitMQ
 
+<p align="center">🇬🇧 <a href="README_us.md">English version</a> — une version anglaise de ce document existe.</p>
+
 Ce répertoire contient le code Python du **worker Celery unique**
 (service `celery` de `compose.yaml`, un seul conteneur) :
 
@@ -22,6 +24,9 @@ Ce répertoire contient le code Python du **worker Celery unique**
   paramètres DNS, commande `lego run`, insertion du certificat) ;
 - `certificate_revocation.py` : révocation d'un certificat lego
   (commande `lego certificates revoke`, statut `revoked` en base) ;
+- `certificate_renewal_scan.py` : scan hebdomadaire de renouvellement
+  automatique (sélection et revendication atomique des demandes dont le
+  dernier certificat expire dans le seuil configuré) ;
 - `certificate_request_deletion.py` : révocation des certificats
   valides d'une demande puis suppression de la demande et de ses
   certificats ;
@@ -29,7 +34,7 @@ Ce répertoire contient le code Python du **worker Celery unique**
   `PyNaCl` pour déchiffrer les secrets, `cryptography` pour parser les
   certificats) ;
 - `Dockerfile` : image `python:alpine` du service `celery` (binaire lego
-  officiel épinglé 5.9.0 inclus), volume `lego_data` pour `/app/.lego`.
+  officiel épinglé 5.10.3 inclus), volume `lego_data` pour `/app/.lego`.
 
 ## Queues et tâches
 
@@ -49,6 +54,7 @@ queue interne `celery`, puis acquitte le message brut :
 | `acme_certificate_requests` | `tasks.acme_certificate_requests` | Création lego d'un certificat + insertion en base |
 | `acme_certificates_to_revoke` | `tasks.revoke_certificate`   | Révocation lego d'un certificat + statut `revoked` |
 | `acme_certificates_to_renew` | `tasks.renew_certificate`    | Renouvellement lego (`--renew-force`), nouvelle ligne certificat |
+| *(Celery Beat, lundi 03:00 UTC)* | `tasks.schedule_certificate_renewals` | Scan hebdomadaire : met en file les renouvellements des certificats expirant dans le seuil (voir « Renouvellement des certificats ») |
 | `acme_certificate_requests_to_delete` | `tasks.delete_certificate_request` | Révocation des certificats valides puis suppression de la demande |
 
 Un message brut invalide (JSON illisible, champs invalides) est rejeté sans
@@ -348,6 +354,21 @@ renouvellement :
   demande est restaurée à `valid` (jamais `error` pour un
   renouvellement).
 
+**Renouvellement automatique** : le service `celery-beat` (instance
+unique, schedule persisté sur le volume `celery_beat_data`) déclenche
+chaque lundi à 03:00 UTC la tâche
+`tasks.schedule_certificate_renewals`
+(`certificate_renewal_scan.py`). Elle sélectionne les demandes
+`valid` dont le dernier certificat (non révoqué) expire dans
+`CERT_RENEWAL_THRESHOLD_DAYS` jours (défaut 30 ; les certificats déjà
+expirés sont inclus, un lundi manqué est rattrapé au suivant), avec un
+compte `ready` ayant accepté les TOS, les revendique atomiquement
+(`valid` → `processing`, comme l'endpoint manuel) puis publie la même
+tâche `tasks.renew_certificate` que le bouton **Renew**
+(lot borné par `CERT_RENEWAL_BATCH_SIZE`, défaut 50, échéance la plus
+proche d'abord). En échec de publication, la revendication est
+relâchée et le scan est retenté.
+
 ## Suppression des demandes de certificats
 
 Supprimer une demande qui possède encore des certificats `valid`
@@ -403,6 +424,8 @@ cas d'échec après toutes les tentatives, le statut passe à `error`
 | `LEGO_MAX_ATTEMPTS`    | `3`                                        | Nombre maximal d'exécutions lego |
 | `LEGO_RETRY_DELAY_SECONDS` | `20`                                   | Espacement des tentatives lego et des retentées de tâches |
 | `LEGO_PATH`            | `/app/.lego` (volume `lego_data`)          | Données lego (comptes, certificats, clés) |
+| `CERT_RENEWAL_THRESHOLD_DAYS` | `30`                              | Renouvellement automatique si le dernier certificat expire dans ce délai (jours) |
+| `CERT_RENEWAL_BATCH_SIZE` | `50`                                | Nombre maximal de renouvellements mis en file par scan hebdomadaire |
 
 ## Lancement
 
@@ -410,8 +433,8 @@ Un seul conteneur, depuis la racine du projet :
 
 ```bash
 docker compose up -d database rabbitmq
-docker compose build celery
-docker compose up -d celery
+docker compose build celery celery-beat
+docker compose up -d celery celery-beat
 ```
 
 Le worker s'abonne à la queue interne `celery` (tâches converties) et,

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="logos/LegoPilot_logo04.png" alt="Logo Lego Pilot" width="200">
+  <img src="logos/LetsgoPilot.png" alt="Logo Lego Pilot" width="200">
 </p>
 
 <h1 align="center">Lego Pilot</h1>
@@ -34,7 +34,7 @@ n'accède qu'aux certificats de son organisation.
 | **Backend** (`src/`, `config/`) | API Symfony 7.4 + API Platform 5 : CRUD des entités, JWT, validation, publication des messages métier vers RabbitMQ. Ne touche jamais le stockage lego. | http://localhost:8000/api (Swagger : `/api/docs`) |
 | **PostgreSQL 17** | Base unique. Le schéma fait foi dans `sql/lego.sql` (Doctrine ne gère pas le schéma : pas de migrations Doctrine, cf. `sql/migrations/` pour les bases existantes). | hôte : `localhost:5433` |
 | **RabbitMQ** | Bus entre le backend et le worker : un exchange/queue fanout par type d'opération asynchrone (voir le tableau des queues plus bas). UI de gestion : http://localhost:15672 (`lego`/`lego`). | `localhost:5672` |
-| **Celery** (`celery/`) | Worker Python unique (lego **5.10.3** épinglé dans l'image). C'est lui qui exécute réellement lego (register, run/renew/revoke, keyrollover, unregister, recover, import), lit/écrit le volume `lego_data` (`/app/.lego` : comptes, certificats, archives) et met la base à jour. Ses variables d'environnement de provider sont lues en base et déchiffrées au moment de l'exécution. | logs : `docker compose logs -f celery` |
+| **Celery** (`celery/`) | Worker Python unique (lego **5.10.3** épinglé dans l'image). C'est lui qui exécute réellement lego (register, run/renew/revoke, keyrollover, unregister, recover, import), lit/écrit le volume `lego_data` (`/app/.lego` : comptes, certificats, archives) et met la base à jour. Ses variables d'environnement de provider sont lues en base et déchiffrées au moment de l'exécution. Un service **Celery Beat** séparé (`celery-beat`, instance unique) déclenche le scan hebdomadaire de renouvellement automatique. | logs : `docker compose logs -f celery celery-beat` |
 
 Flux d'une opération asynchrone (création de certificat, par exemple) :
 
@@ -119,6 +119,11 @@ ajoute une ligne ; les anciens contenus sont conservés) :
 
 - **Renew** (page de détail) : émet un nouveau certificat
   (`lego run --renew-force`) sans toucher aux précédents ;
+- **Renouvellement automatique** : chaque lundi à 03:00 UTC, un service
+  Celery Beat séparé (`celery-beat`) vérifie les demandes `valid` dont le
+  dernier certificat expire dans les 30 jours (`CERT_RENEWAL_THRESHOLD_DAYS`)
+  et met en file leur renouvellement — même traitement que le bouton Renew,
+  sans action dans l'UI ;
 - **Revoke** (par ligne) : révocation réelle chez la CA
   (`lego certificates revoke`), puis statut `revoked` ; les boutons de
   visualisation/téléchargement disparaissent pour ces lignes, un bouton

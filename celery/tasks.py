@@ -23,15 +23,24 @@ RabbitMQ queue               Celery task
 
 Launch: ``celery -A tasks worker`` (single container, see the ``celery``
 service in ``compose.yaml``).
+
+Automatic renewals: Celery Beat (the separate ``celery-beat`` service)
+fires ``tasks.schedule_certificate_renewals`` every Monday at 03:00
+UTC (see ``beat_schedule`` below). That scanner task queues the usual
+``tasks.renew_certificate`` task for every ``valid`` request whose
+latest certificate expires within ``CERT_RENEWAL_THRESHOLD_DAYS``
+days (default 30) — see ``certificate_renewal_scan.py``.
 """
 
 import os
 import uuid
 from contextlib import suppress
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 import psycopg
 from celery import Celery
+from celery.schedules import crontab
 from kombu import Consumer, Exchange, Queue
 
 try:  # Celery >= 5.4
@@ -82,6 +91,12 @@ from certificate_creation import (
     process_certificate_request,
     validate_certificate_request,
 )
+from certificate_renewal_scan import (
+    claim_request_for_renewal,
+    find_renewal_candidates,
+    release_request_claim,
+    renewal_threshold_days,
+)
 from certificate_request_deletion import (
     process_deletion,
     validate_deletion,
@@ -110,6 +125,15 @@ app.conf.update(
     task_acks_late=True,
     task_reject_on_worker_lost=True,
     broker_connection_retry_on_startup=True,
+    # Celery Beat (separate celery-beat service, single instance):
+    # automatic-renewal scan every Monday at 03:00 UTC.
+    timezone="UTC",
+    beat_schedule={
+        "schedule-certificate-renewals-weekly": {
+            "task": "tasks.schedule_certificate_renewals",
+            "schedule": crontab(hour=3, minute=0, day_of_week="mon"),
+        },
+    },
 )
 
 
@@ -286,6 +310,83 @@ def renew_certificate(self, data: dict[str, Any]) -> dict[str, Any]:
         raise self.retry(
             exc=exc, countdown=_retry_countdown(), max_retries=None
         )
+
+
+@app.task(name="tasks.schedule_certificate_renewals", bind=True)
+def schedule_certificate_renewals(self, data: Any = None) -> dict[str, Any]:
+    """Queue automatic renewals for certificates expiring soon.
+
+    Fired weekly by Celery Beat (Monday 03:00 UTC, see
+    ``beat_schedule``). Selects the ``valid`` requests whose latest
+    certificate expires within ``CERT_RENEWAL_THRESHOLD_DAYS`` days
+    (default 30, see ``certificate_renewal_scan.py``), claims each one
+    atomically (``valid`` -> ``processing``, like the PHP manual
+    renewal endpoint) and queues the usual ``tasks.renew_certificate``
+    task for it. A request that can no longer be claimed (manual
+    renewal in progress) is skipped. If publishing a renewal fails,
+    the claim is released and this scan is retried after the usual
+    delay — already-claimed requests stay ``processing`` and are not
+    queued twice.
+    """
+    try:
+        candidates = find_renewal_candidates()
+    except psycopg.Error as exc:
+        raise self.retry(
+            exc=exc, countdown=_retry_countdown(), max_retries=None
+        )
+
+    enqueued: list[int] = []
+    skipped = 0
+    for candidate in candidates:
+        request_id = candidate["request_id"]
+        try:
+            claimed = claim_request_for_renewal(request_id)
+        except psycopg.Error as exc:
+            raise self.retry(
+                exc=exc, countdown=_retry_countdown(), max_retries=None
+            )
+        if not claimed:
+            skipped += 1
+            continue
+        try:
+            renew_certificate.apply_async(
+                args=(
+                    {
+                        "requestId": request_id,
+                        "requestedAt": datetime.now(timezone.utc).isoformat(),
+                    },
+                ),
+                ignore_result=True,
+            )
+        except Exception as exc:
+            release_request_claim(request_id)
+            print(
+                f"Could not queue automatic renewal for request "
+                f"{request_id}, claim released, scan retried: {exc}",
+                flush=True,
+            )
+            raise self.retry(
+                exc=exc, countdown=_retry_countdown(), max_retries=None
+            )
+        enqueued.append(request_id)
+        print(
+            f"Automatic renewal queued for request {request_id} "
+            f"({candidate.get('domain')}, expires "
+            f"{candidate.get('expires_at')})",
+            flush=True,
+        )
+
+    print(
+        f"Renewal scan done (threshold {renewal_threshold_days()} days): "
+        f"{len(candidates)} candidate(s), {len(enqueued)} queued, "
+        f"{skipped} skipped",
+        flush=True,
+    )
+    return {
+        "candidates": len(candidates),
+        "enqueued": enqueued,
+        "skipped": skipped,
+    }
 
 
 @app.task(name="tasks.delete_certificate_request", bind=True)

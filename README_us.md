@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="logos/LegoPilot_logo04.png" alt="Lego Pilot logo" width="200">
+  <img src="logos/LetsgoPilot.png" alt="Lego Pilot logo" width="200">
 </p>
 
 <h1 align="center">Lego Pilot</h1>
@@ -34,7 +34,7 @@ accesses their organization's certificates.
 | **Backend** (`src/`, `config/`) | Symfony 7.4 + API Platform 5 API: entity CRUD, JWT, validation, publishing of business messages to RabbitMQ. It never touches the lego storage. | http://localhost:8000/api (Swagger: `/api/docs`) |
 | **PostgreSQL 17** | Single database. The schema of record is `sql/lego.sql` (Doctrine does not manage the schema: no Doctrine migrations, see `sql/migrations/` for existing databases). | host: `localhost:5433` |
 | **RabbitMQ** | Bus between the backend and the worker: one fanout exchange/queue per type of asynchronous operation (see the queue table below). Management UI: http://localhost:15672 (`lego`/`lego`). | `localhost:5672` |
-| **Celery** (`celery/`) | Single Python worker (pinned lego **5.10.3** in the image). It actually runs lego (register, run/renew/revoke, keyrollover, unregister, recover, import), reads/writes the `lego_data` volume (`/app/.lego`: accounts, certificates, archives) and updates the database. Provider variables are read from the database and decrypted at execution time. | logs: `docker compose logs -f celery` |
+| **Celery** (`celery/`) | Single Python worker (pinned lego **5.10.3** in the image). It actually runs lego (register, run/renew/revoke, keyrollover, unregister, recover, import), reads/writes the `lego_data` volume (`/app/.lego`: accounts, certificates, archives) and updates the database. Provider variables are read from the database and decrypted at execution time. A separate **Celery Beat** service (`celery-beat`, single instance) fires the weekly automatic-renewal scan. | logs: `docker compose logs -f celery celery-beat` |
 
 Flow of an asynchronous operation (certificate creation, for example):
 
@@ -116,6 +116,10 @@ row; previous contents are kept):
 
 - **Renew** (detail page): issues a new certificate
   (`lego run --renew-force`) without touching the previous ones;
+- **Automatic renewal**: every Monday at 03:00 UTC, a separate Celery Beat
+  service (`celery-beat`) checks the `valid` requests whose latest certificate
+  expires within 30 days (`CERT_RENEWAL_THRESHOLD_DAYS`) and queues their
+  renewal — the same processing as the Renew button, with no UI action;
 - **Revoke** (per row): real revocation at the CA
   (`lego certificates revoke`), then status `revoked`; download buttons
   disappear for those rows, and a **Delete** button then permanently removes
@@ -266,7 +270,7 @@ docker compose exec php php bin/phpunit
 Functional tests use the `lego_test` database and an in-memory Messenger
 transport (no RabbitMQ required). The Celery worker has no automated suite
 in the repository; its behavior is covered by code reviews and manual tests
-documented in `celery/README.md`.
+documented in `celery/README_us.md`.
 
 ## Project structure
 
