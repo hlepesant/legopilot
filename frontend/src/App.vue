@@ -45,7 +45,7 @@ function logout() {
   <div class="app-shell">
     <aside v-if="route.name !== 'login'" class="app-sidebar">
       <div class="brand sidebar-brand">
-        <span class="logo">L</span>
+        <img class="sidebar-logo" src="/logos/LetsgoPilot.png" alt="Let'sgo Pilot logo" width="120" height="120" />
         <div>
           <h1>Let'sgo Pilot</h1>
           <p class="subtitle">Organizations &amp; providers</p>

@@ -118,8 +118,9 @@ h3 {
 }
 
 .sidebar-brand {
-  min-height: 3.5rem;
-  padding: 0.5rem 0.75rem;
+  flex-direction: column;
+  text-align: center;
+  padding: 1rem 0.75rem;
   border-bottom: 1px solid var(--sidebar-border);
 }
 
@@ -129,17 +130,11 @@ h3 {
   gap: 0.75rem;
 }
 
-.logo {
-  display: grid;
-  place-items: center;
+.sidebar-logo {
+  display: block;
   flex: none;
-  width: 38px;
-  height: 38px;
-  border-radius: 0.375rem;
-  background: var(--accent);
-  color: #fff;
-  font-weight: 700;
-  font-size: 1.1rem;
+  width: 120px;
+  height: auto;
 }
 
 .sidebar-brand h1 {
