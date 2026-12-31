@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="logos/LetsgoPilot.png" alt="Logo Lego Pilot" width="200">
+  <img src="logos/LetsgoPilot.png" alt="Logo Let'sgo Pilot" width="200">
 </p>
 
-<h1 align="center">Lego Pilot</h1>
+<h1 align="center">Let'sgo Pilot</h1>
 
 <p align="center">🇬🇧 <a href="README_us.md">English version</a> — une version anglaise de ce document existe.</p>
 

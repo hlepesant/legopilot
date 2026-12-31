@@ -32,7 +32,7 @@ async function submit() {
 <template>
   <div class="login-wrap">
     <form class="card form login-card" @submit.prevent="submit">
-      <img class="login-logo" src="/logos/LetsgoPilot.png" alt="Lego Pilot" width="140" height="140" />
+      <img class="login-logo" src="/logos/LetsgoPilot.png" alt="Let'sgo Pilot" width="140" height="140" />
       <div>
         <h2>Sign in</h2>
         <p class="muted">Use your account from the users table.</p>
